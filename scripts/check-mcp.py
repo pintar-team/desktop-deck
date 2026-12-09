@@ -33,7 +33,7 @@ try:
     send({'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'connections_list','arguments':{}}})
     call=result(3)['result'];assert not call.get('isError'),call
     profiles=json.loads(call['content'][-1]['text'])['profiles']
-    print(json.dumps({'initialize':'PASS','tools':len(tools),'profiles':len(profiles),'connected':sum(x['state']=='Connected' for x in profiles)}))
+    summary={'initialize':'PASS','tools':len(tools),'profiles':len(profiles),'connected':sum(x['state']=='Connected' for x in profiles)}
 finally:
     p.stdin.close()
     try:
@@ -53,4 +53,4 @@ def check_shutdown(*, close_stdout=False, idle_seconds=None):
 
 check_shutdown(close_stdout=True)
 check_shutdown(idle_seconds=1)
-print(json.dumps({'stdinEOF':'PASS','stdoutClosed':'PASS','idleExpiry':'PASS'}))
+print(json.dumps({**summary,'stdinEOF':'PASS','stdoutClosed':'PASS','idleExpiry':'PASS'}))
