@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Logging
 import MCP
@@ -6,18 +7,63 @@ import MCP
 actor CompatibleStdioTransport: Transport {
     private let stdio = StdioTransport()
     private var messages = AsyncThrowingStream<Data, Error> { $0.finish() }
+    private let idleTimeout: Duration
+    private var lastActivity = ContinuousClock.now
+    private var activeCalls = 0
+    private var lifetime: Task<Void, Never>?
 
     nonisolated var logger: Logger { stdio.logger }
+
+    init(idleTimeout: Duration) {
+        self.idleTimeout = idleTimeout
+    }
 
     func connect() async throws {
         try await stdio.connect()
         let reader = Reader(await stdio.receive())
-        messages = AsyncThrowingStream(unfolding: { try await reader.next() })
+        messages = AsyncThrowingStream(unfolding: { [weak self] in
+            guard let message = try await reader.next() else { return nil }
+            await self?.markActivity()
+            return message
+        })
+        markActivity()
+        lifetime = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { return }
+                guard await self?.checkLifetime() == true else { return }
+            }
+        }
     }
 
-    func disconnect() async { await stdio.disconnect() }
-    func send(_ data: Data) async throws { try await stdio.send(data) }
+    func disconnect() async {
+        lifetime?.cancel()
+        lifetime = nil
+        await stdio.disconnect()
+    }
+    func send(_ data: Data) async throws {
+        try await stdio.send(data)
+        markActivity()
+    }
     func receive() -> AsyncThrowingStream<Data, Error> { messages }
+
+    func duringToolCall<T: Sendable>(_ operation: @Sendable () async -> T) async -> T {
+        activeCalls += 1
+        defer { activeCalls -= 1; markActivity() }
+        return await operation()
+    }
+
+    private func markActivity() { lastActivity = .now }
+
+    private func checkLifetime() async -> Bool {
+        // Darwin reports a closed pipe or socket while polling its write end.
+        var output = pollfd(fd: STDOUT_FILENO, events: Int16(POLLOUT), revents: 0)
+        let closed = poll(&output, 1, 0) > 0 && output.revents & Int16(POLLERR | POLLHUP | POLLNVAL) != 0
+        let idle = activeCalls == 0 && lastActivity.duration(to: .now) >= idleTimeout
+        guard closed || idle else { return true }
+        await disconnect()
+        return false
+    }
 
     private actor Reader {
         private var iterator: AsyncThrowingStream<Data, Error>.Iterator

@@ -36,5 +36,21 @@ try:
     print(json.dumps({'initialize':'PASS','tools':len(tools),'profiles':len(profiles),'connected':sum(x['state']=='Connected' for x in profiles)}))
 finally:
     p.stdin.close()
-    try:p.wait(timeout=3)
-    except subprocess.TimeoutExpired:p.terminate();p.wait(timeout=3)
+    try:
+        assert p.wait(timeout=3)==0, 'MCP did not stop cleanly after stdin closed'
+    finally:
+        if p.poll() is None:p.kill();p.wait(timeout=3)
+
+def check_shutdown(*, close_stdout=False, idle_seconds=None):
+    env=os.environ.copy()
+    env['DECK_MCP_IDLE_SECONDS']=str(idle_seconds if idle_seconds is not None else 3600)
+    with subprocess.Popen([str(binary)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env) as child:
+        try:
+            if close_stdout:child.stdout.close()
+            assert child.wait(timeout=5)==0, 'MCP did not stop cleanly'
+        finally:
+            if child.poll() is None:child.kill();child.wait(timeout=3)
+
+check_shutdown(close_stdout=True)
+check_shutdown(idle_seconds=1)
+print(json.dumps({'stdinEOF':'PASS','stdoutClosed':'PASS','idleExpiry':'PASS'}))
