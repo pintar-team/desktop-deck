@@ -24,6 +24,7 @@ struct DesktopTile: View {
     @ObservedObject var model: WorkspaceModel
     var gridReorder = true
     @State private var dropTarget=false
+    @State private var visibilityID = UUID()
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment:.topLeading) {
@@ -46,7 +47,11 @@ struct DesktopTile: View {
                 .overlay {TileChrome(session:session,emphasized:model.focused?.id==session.id || dropTarget,gridReorder:gridReorder,open:open)}
                 .dropDestination(for:String.self) {items,location in guard gridReorder,let value=items.first,let source=UUID(uuidString:value) else {return false};return model.moveInWorkspace(source,relativeTo:session.id,after:location.x>geo.size.width/2)} isTargeted:{dropTarget=gridReorder && $0}
                 .contextMenu {ConnectionActions(session:session,model:model);Divider();Button("Open terminal"){_=model.openTerminal(session)}.disabled(!session.profile.usesSSH);Button("Edit connection"){model.editProfile(session)};Button("Duplicate connection"){model.duplicateProfile(session)};ConnectionOrderMenu(session:session,model:model);ProfileColorMenu(session:session,model:model)}
-                .help([session.tooltip,session.activity?.hint].compactMap{$0}.joined(separator:"\n"))
+                .onScrollVisibilityChange(threshold: 0.01) { visible in
+                    model.preview(visibilityID, shows: visible ? session.id : nil)
+                }
+                .onDisappear { model.preview(visibilityID, shows: nil) }
+                .help([session.tooltip,session.activity?.hint,session.streamHint].compactMap{$0}.joined(separator:"\n"))
         }
     }
     private func open() {

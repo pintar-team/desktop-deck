@@ -6,6 +6,16 @@ Workspace tabs save their own set of connections, ordering, grid selection and f
 
 A filled dot means connected; an empty ring and neutral border mean disconnected. An open amber ring means a connection or retry is in progress; an orange cross means it needs attention. The selected card keeps its accent outline. The five bars at the lower right show activity over the last sample (about a second): incoming bytes on this VNC connection, or output batches on the selected tab of a terminal-only card. Hover over the card for the rate. Dim bars mean connected and idle; a card without a current measurement has no bars. CPU and disk are shown separately at the lower left when space allows.
 
+## Adaptive VNC traffic
+
+Hover over a tile for its current mode, measured update rate and FPS limit. The focused desktop targets up to 30 FPS, or 8 FPS when another app is active. Visible filmstrip previews share 30 updates per second with a maximum of 3 each. Visible grid tiles share 48 with a maximum of 6 each. Other desktops request changes up to once a second. A minimized, closed or fully covered window drops to one update every five seconds per connection. A static desktop can remain at zero FPS.
+
+Preview JPEG settings are temporary and depend on server encoding support. Selecting a preview restores your chosen quality and requests a sharp frame. The previous desktop gets a half-second grace period. No stream policy resizes the remote desktop or changes its saved settings. Keyboard, clipboard and reconnect handling stay independent of frame pacing.
+
+MCP screen captures and input temporarily raise the target desktop's priority without changing selection. A capture that promotes a preview waits for a new full frame and reports a timeout if the server does not supply one. After three seconds without further requests, normal scheduling resumes.
+
+## Workspace controls
+
 On narrow windows, scroll the middle of the toolbar for connection settings. The sidebar, view modes, filmstrip and window controls stay in place. Minimize sends the window to the Dock. Close asks for confirmation and leaves Desktop Deck running with its connections open. In full screen, exit full screen before minimizing. Sidebar search matches names and groups without changing the workspace. **100% pixels** maps one remote pixel to one Mac display pixel, including on Retina displays. In Split view, both surfaces retain room when you resize the window or open the filmstrip. **Connect workspace** leaves connected and connecting sessions alone; use **Reconnect now** to restart one explicitly.
 
 Import/export configuration from the workspace menu as versioned JSON containing profiles and grid presets. Passwords and terminal sessions are excluded. Import validates the complete document first, adds missing IDs, and preserves existing settings; explicit edits use the editor or MCP.

@@ -26,9 +26,10 @@ import DeckCore
     }
     func disconnect(_ s: DesktopSession) {
         if !s.profile.hasVNC {s.terminals.forEach{$0.detach()}}
-        s.cancelResolution();s.resetClipboard();s.desired=false;s.needsAction=false;s.generation += 1;s.task?.cancel();s.task=nil
+        s.resetStream();s.cancelResolution();s.resetClipboard();s.desired=false;s.needsAction=false;s.generation += 1;s.task?.cancel();s.task=nil
         s.releaseInput();s.worker?.stop();s.worker=nil;s.tunnel?.stop();s.tunnel=nil
         s.phase = .disconnected;s.detail="";s.lastError="";s.retryAt=nil;s.lease=InputLease()
+        updateRenderingRates()
     }
     func connect(_ s: DesktopSession) {
         if !s.profile.hasVNC {
@@ -67,7 +68,7 @@ import DeckCore
                 } catch {
                     watchdog?.cancel();releasePermit()
                     guard s.generation==generation,s.desired,!Task.isCancelled else {return}
-                    s.worker?.stop();s.worker=nil;s.tunnel?.stop();s.tunnel=nil;s.releaseInput();s.resetClipboard();s.lease=InputLease()
+                    s.resetStream();s.worker?.stop();s.worker=nil;s.tunnel?.stop();s.tunnel=nil;self.updateRenderingRates();s.releaseInput();s.resetClipboard();s.lease=InputLease()
                     let message=(timedOut ? s.lastError:error.localizedDescription).trimmingCharacters(in:.whitespacesAndNewlines)
                     s.lastError=message;s.detail=message
                     let lowered=message.lowercased()
@@ -106,16 +107,29 @@ import DeckCore
         let worker=VNCWorker(),waiter: ConnectionWaiter
         waiter=ConnectionWaiter(worker);s.worker=worker;s.connectionRevision += 1
         func current() -> Bool {s.generation==generation && s.attemptSerial==serial && s.desired}
-        worker.onConnected = {guard current() else {return};s.phase = .synchronizing;s.quality();self.updateRenderingRates()}
-        worker.onFrame = {frame in
+        worker.onConnected = {
             guard current() else {return}
-            if !s.active {s.connectedAt=Date();onReady()}
-            s.phase = .connected;s.detail=""
+            s.phase = .synchronizing
+            self.updateRenderingRates()
+            s.applyPolicy(s.requestedPolicy,initial:true)
+        }
+        worker.onFrame = {update in
+            guard current() else {return}
+            let frame: Frame
+            if let prior=s.frame, update.sequence > 1, prior.width==update.patch.width, prior.height==update.patch.height {
+                frame=prior
+            } else { frame=Frame(update.patch) }
+            frame.apply(update)
+            s.framesSinceSample += 1
+            if !s.active {
+                s.connectedAt=Date();onReady()
+                s.phase = .connected;s.detail=""
+            }
             if let pending=s.pendingResolution,pending.0==frame.width,pending.1==frame.height {s.pendingResolution=nil;s.resolutionStatus="\(frame.width) × \(frame.height) · applied"}
             if s.frame?.width != frame.width || s.frame?.height != frame.height {s.geometry += 1;s.releaseInput()}
             let delta=frame.time.timeIntervalSince(s.lastFrameTime)
             if s.profile.quality=="auto",Date().timeIntervalSince(s.qualityChanged)>5,delta>0,delta<2 {
-                let q=delta>0.35 ? max(3,s.adaptiveQuality-1):delta<0.08 ? min(9,s.adaptiveQuality+1):s.adaptiveQuality
+                let q=s.streamPolicy.adaptedQuality(s.adaptiveQuality,frameInterval:delta)
                 if q != s.adaptiveQuality {s.adaptiveQuality=q;s.qualityChanged=Date();s.quality()}
             }
             s.lastFrameTime=frame.time;s.frame=frame

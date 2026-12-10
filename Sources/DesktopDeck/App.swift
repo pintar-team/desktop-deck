@@ -40,11 +40,19 @@ import DeckCore
     private var termination: DispatchSourceSignal?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) { model?.stop() }
-    func applicationDidResignActive(_ notification: Notification) { model?.sessions.forEach{$0.releaseInput()} }
+    func applicationDidResignActive(_ notification: Notification) { model?.sessions.forEach{$0.releaseInput()};model?.updateRenderingRates() }
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let icon=Bundle.main.url(forResource:"AppIcon",withExtension:"icns") {NSApplication.shared.applicationIconImage=NSImage(contentsOf:icon)}
         for (name,enabled) in [(NSWindow.didEnterFullScreenNotification,true),(NSWindow.didExitFullScreenNotification,false)] {
             NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) {[weak self] _ in Task {@MainActor in self?.model?.isFullScreen=enabled}}
+        }
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                     NSWindow.didDeminiaturizeNotification, NSWindow.willCloseNotification,
+                     NSApplication.didBecomeActiveNotification, NSApplication.didHideNotification,
+                     NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
+                Task { @MainActor in self?.model?.updateRenderingRates() }
+            }
         }
         signal(SIGTERM,SIG_IGN)
         termination=DispatchSource.makeSignalSource(signal:SIGTERM,queue:.main)

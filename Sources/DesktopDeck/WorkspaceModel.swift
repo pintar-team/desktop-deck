@@ -55,6 +55,13 @@ import CVNC
     }
     var activity: ActivityReading? {sampledActivity?.source == activitySource ? sampledActivity:nil}
     func sampleActivity(at now: TimeInterval) {
+        let elapsed = now - sampleStart
+        if elapsed > 0 && active {
+            let fps = (Double(framesSinceSample) / elapsed * 10).rounded() / 10
+            if displayFPS != fps { displayFPS = fps }
+            framesSinceSample = 0
+            sampleStart = now
+        }
         let source=activitySource
         let total: UInt64?
         switch source {
@@ -66,6 +73,15 @@ import CVNC
         if next != sampledActivity {sampledActivity=next}
     }
     @Published var frame: Frame?
+    @Published var streamPolicy = StreamPolicy.hidden
+    @Published var displayFPS = 0.0
+    var sampleStart = ProcessInfo.processInfo.systemUptime
+    var framesSinceSample = 0
+    var requestedPolicy = StreamPolicy.hidden
+    var downgrade: Task<Void,Never>?
+    var captureTask: Task<Void,Never>?
+    var refreshID = 0
+    var refreshStarted = Date.distantPast
     @Published var geometry=0
     @Published var generation=0
     var connectionRevision=0
@@ -134,9 +150,8 @@ import CVNC
         guard worker?.enqueueBatch(commands)==true else { throw DeckError("INPUT_BACKPRESSURE: input was not queued; inspect before retrying") }
     }
     func quality() {
-        let q: Int
-        switch profile.quality { case "text": q = -1; case "economy": q=3; case "balanced": q=7; default: q=adaptiveQuality }
-        worker?.enqueue(.quality(q,profile.quality=="economy" ? 6:1))
+        let encoding = streamPolicy.encoding(profile: profile.quality, adaptive: adaptiveQuality)
+        worker?.enqueue(.quality(encoding.quality,encoding.compression))
     }
     func requestResolution(width: Int,height: Int) throws {
         guard active,let worker else {throw DeckError("Connect before changing remote resolution")}
@@ -246,9 +261,8 @@ import CVNC
         return request
     }
     func updateWorkspace(_ edit: (inout WorkspacePreset)->Void) {edit(&saved.workspaces[workspaceIndex]);saved.workspaces[workspaceIndex].normalize();updateRenderingRates();persist()}
-    func updateRenderingRates() {
-        for s in sessions { s.worker?.setFPS(workspace.focusMode && focused?.id==s.id ? (s.surfaceMode=="terminal" ? 2:30):12) }
-    }
+    weak var viewerWindow: NSWindow?
+    var visibleTiles = [UUID:UUID]()
     func persist() {
         saved.profiles=sessions.map {s in var profile=s.profile;profile.surfaceMode=s.surfaceMode;return profile}
         saved.terminals=sessions.flatMap { s in

@@ -9,7 +9,7 @@ import CVNC
         didSet {
             if oldValue?.id != session?.id {
                 promisedImage?.cancel();promisedImage=nil
-                texture=nil;previousTexture=nil;sequence = -1;connectionRevision = -1
+                sequence = -1;connectionRevision = -1
                 blendTimer?.invalidate();blendTimer=nil;setNeedsDisplay(bounds)
                 modifiers=[];downSymbols.removeAll();pointerPresses.removeAll();panRevision=nil
                 wheel.reset()
@@ -21,8 +21,6 @@ import CVNC
     var smoothPreview=true
     private var pipeline: MTLRenderPipelineState?
     private var commands: MTLCommandQueue?
-    private var texture: MTLTexture?
-    private var previousTexture: MTLTexture?
     private var blendStart=Date.distantPast
     private var blendTimer: Timer?
     private var sequence = -1
@@ -76,24 +74,27 @@ import CVNC
     var transform: ViewTransform {
         ViewTransform(width:Double(bounds.width),height:Double(bounds.height),frameWidth:Double(session?.frame?.width ?? 1),frameHeight:Double(session?.frame?.height ?? 1),zoom:interactive ? session?.zoom ?? 1:1,panX:interactive ? Double(session?.pan.x ?? 0):0,panY:interactive ? Double(session?.pan.y ?? 0):0)
     }
+    var drawableVisible: Bool {
+        guard let window else {return false}
+        return window.occlusionState.contains(.visible) && !window.isMiniaturized && !visibleRect.isEmpty && !isHiddenOrHasHiddenAncestor
+    }
     func draw(in view: MTKView) {
+        guard drawableVisible else {blendTimer?.invalidate();blendTimer=nil;return}
         guard let pass=currentRenderPassDescriptor,
               let drawable=currentDrawable,let command=commands?.makeCommandBuffer(),let encoder=command.makeRenderCommandEncoder(descriptor:pass) else { return }
         defer {encoder.endEncoding();command.present(drawable);command.commit()}
         guard let frame=session?.frame,let device,let pipeline,bounds.width>0,bounds.height>0 else {
-            texture=nil;previousTexture=nil;sequence = -1;blendTimer?.invalidate();blendTimer=nil
+            sequence = -1;blendTimer?.invalidate();blendTimer=nil
             return
         }
-        if texture?.width != frame.width || texture?.height != frame.height || connectionRevision != session?.connectionRevision {
-            let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:frame.width,height:frame.height,mipmapped:false)
-            texture=device.makeTexture(descriptor:descriptor); previousTexture=nil; sequence = -1
+        let blend = !interactive && smoothPreview && session?.streamPolicy.interactive == false
+        frame.textures.upload(frame,device:device,blend:blend)
+        guard let texture=frame.textures.current else {return}
+        let previousTexture=blend ? frame.textures.previous:nil
+        if sequence != frame.sequence || connectionRevision != session?.connectionRevision {
             connectionRevision=session?.connectionRevision ?? -1
-        }
-        if sequence != frame.sequence {
-            if !interactive && smoothPreview && sequence != -1 {
-                let prior=texture
-                texture=previousTexture ?? device.makeTexture(descriptor:MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:frame.width,height:frame.height,mipmapped:false))
-                previousTexture=prior; blendStart=Date()
+            if previousTexture != nil {
+                blendStart=Date()
                 if blendTimer==nil {
                     blendTimer=Timer.scheduledTimer(withTimeInterval:1.0/30,repeats:true) { [weak self] timer in
                         MainActor.assumeIsolated {
@@ -104,7 +105,7 @@ import CVNC
                     }
                 }
             }
-            frame.pixels.withUnsafeBytes { bytes in if let base=bytes.baseAddress { texture?.replace(region:MTLRegionMake2D(0,0,frame.width,frame.height),mipmapLevel:0,withBytes:base,bytesPerRow:frame.width*4) } }; sequence=frame.sequence
+            sequence=frame.sequence
         }
         let t=transform,o=t.origin,w=Double(frame.width)*t.scale,h=Double(frame.height)*t.scale
         let x=Float(2*o.0/bounds.width-1),y=Float(1-2*o.1/bounds.height),rw=Float(2*w/bounds.width),rh=Float(2*h/bounds.height)
@@ -260,7 +261,8 @@ struct RemoteSurface: NSViewRepresentable {
         view.focusRequest=interactive ? focusRequest:nil
         if interactive {session.inputView=view;session.viewport=view.bounds.size}
         else if session.inputView === view {session.inputView=nil}
-        view.smoothPreview=smoothing && !reduceMotion;view.setNeedsDisplay(view.bounds)
+        view.smoothPreview=smoothing && !reduceMotion
+        if view.drawableVisible {view.setNeedsDisplay(view.bounds)}
         view.focusRequest?.schedule(on:view)
     }
     static func dismantleNSView(_ view: RemoteMetalView,coordinator: ()) {

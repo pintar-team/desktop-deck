@@ -43,7 +43,7 @@ enum DeckTheme {
 }
 
 struct WindowBackdrop: NSViewRepresentable {
-    let updateLayout: (Bool,CGFloat)->Void
+    let updateLayout: (NSWindow,Bool,CGFloat)->Void
     func makeCoordinator() -> CloseConfirmation { CloseConfirmation() }
     func makeNSView(context: Context) -> NSView {NSView()}
     func updateNSView(_ view: NSView,context: Context) {
@@ -58,7 +58,7 @@ struct WindowBackdrop: NSViewRepresentable {
             if !window.styleMask.contains(.fullSizeContentView) {window.styleMask.insert(.fullSizeContentView)}
             window.backgroundColor=NSColor(red:0.025,green:0.04,blue:0.065,alpha:1)
             for button in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {window.standardWindowButton(button)?.isHidden=true}
-            updateLayout(window.styleMask.contains(.fullScreen),WindowLayout.topInset(window))
+            updateLayout(window,window.styleMask.contains(.fullScreen),WindowLayout.topInset(window))
         }
     }
     static func dismantleNSView(_ view: NSView,coordinator: CloseConfirmation) { coordinator.detach() }

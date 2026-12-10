@@ -57,7 +57,8 @@ struct WorkspaceView: View {
             if !toolbarVisible {Color.clear.frame(height:5).contentShape(Rectangle()).onHover {if $0 {withAnimation{revealChrome=true}}}.padding(.trailing,70)}
         }
         .padding(.top,model.isFullScreen ? fullScreenTopInset:0)
-        .background(WindowBackdrop(updateLayout:{fullScreen,inset in
+        .background(WindowBackdrop(updateLayout:{window,fullScreen,inset in
+            if model.viewerWindow !== window {model.viewerWindow=window;model.updateRenderingRates()}
             if model.isFullScreen != fullScreen {model.isFullScreen=fullScreen}
             if fullScreenTopInset != inset {fullScreenTopInset=inset}
         }))

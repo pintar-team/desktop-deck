@@ -6,9 +6,12 @@
 #include <stdarg.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <netinet/tcp.h>
-struct DeckVNC { rfbClient *client; char *password; void *pixels; int dirty; int auth_failed; int interrupt_fd; int cancelled; pthread_mutex_t mutex; char *clipboard; int clipboard_length; int clipboard_utf8; int clipboard_dirty; int clipboard_caps_sent; };
+struct DeckVNC { rfbClient *client; char *password; void *pixels; DeckDamage damage; uint64_t requested, completed, area; int wake[2]; int deferred; int auth_failed; int interrupt_fd; int cancelled; pthread_mutex_t mutex; char *clipboard; int clipboard_length; int clipboard_utf8; int clipboard_dirty; int clipboard_caps_sent; };
 static _Thread_local DeckVNC *connecting;
 static void quiet(const char *format, ...) {
     if(connecting && (strstr(format,"authentication failed") || strstr(format,"Unknown authentication") || strstr(format,"Unknown sub authentication"))) connecting->auth_failed=1;
@@ -22,9 +25,43 @@ static rfbBool allocate(rfbClient *c) {
        (size_t)c->width*c->height>33554432) return FALSE;
     free(c->frameBuffer); c->frameBuffer=calloc((size_t)c->width*c->height,4);
     owner(c)->pixels=c->frameBuffer;
-    owner(c)->dirty=0; return c->frameBuffer!=NULL;
+    owner(c)->damage=(DeckDamage){0}; owner(c)->area=0; return c->frameBuffer!=NULL;
 }
-static void updated(rfbClient *c,int x,int y,int w,int h) { owner(c)->dirty=1; }
+/* LibVNCClient 0.9.15 sends the next request between the pixel callback
+   and FinishedFrameBufferUpdate. Defer just that send on the worker thread.
+   Leave empty updates, server resize and all other messages to the library. */
+static const unsigned update_bit = 1u << (rfbFramebufferUpdateRequest % 8);
+static void updated(rfbClient *c,int x,int y,int w,int h) {
+    DeckVNC *v=owner(c);
+    if(w<=0 || h<=0 || x<0 || y<0 || x>c->width-w || y>c->height-h) return;
+    v->area+=(uint64_t)w*h;
+    DeckDamage d=v->damage;
+    if(d.w) {
+        int right=x+w>d.x+d.w ? x+w:d.x+d.w;
+        int bottom=y+h>d.y+d.h ? y+h:d.y+d.h;
+        if(d.x<x) x=d.x;
+        if(d.y<y) y=d.y;
+        w=right-x; h=bottom-y;
+    }
+    v->damage=(DeckDamage){x,y,w,h,v->completed};
+    if(!c->requestedResize && SupportsClient2Server(c,rfbFramebufferUpdateRequest)) {
+        c->supportedMessages.client2server[rfbFramebufferUpdateRequest/8] &= ~update_bit;
+        v->deferred=1;
+    }
+}
+static void finished(rfbClient *c) {
+    DeckVNC *v=owner(c);
+    /* Latch the refresh against decoded pixels here, before the next
+       command can change the request number while UI delivery is pending. */
+    if(v->area >= (uint64_t)c->width*c->height &&
+       v->damage.w==c->width && v->damage.h==c->height)
+        v->damage.refresh=v->completed=v->requested;
+    v->area=0;
+    if(v->deferred) {
+        c->supportedMessages.client2server[rfbFramebufferUpdateRequest/8] |= update_bit;
+        v->deferred=0;
+    }
+}
 static void received_clipboard(rfbClient *c,const char *text,int length,int utf8) {
     if(length<0 || length>DECK_CLIPBOARD_LIMIT) return;
     char *copy=malloc((size_t)length+1);if(!copy) return;
@@ -36,7 +73,14 @@ static void clipboard_latin1(rfbClient *c,const char *text,int length) {received
 static void clipboard_utf8(rfbClient *c,const char *text,int length) {received_clipboard(c,text,length,1);}
 DeckVNC *deck_vnc_create(void) {
     pthread_once(&logs_once,configure_logs);DeckVNC *v=calloc(1,sizeof(DeckVNC));
-    if(v) {v->interrupt_fd=-1;pthread_mutex_init(&v->mutex,NULL);}return v;
+    if(!v) return NULL;
+    if(pipe(v->wake)<0) {free(v);return NULL;}
+    for(int i=0;i<2;++i) {
+        if(fcntl(v->wake[i],F_SETFL,O_NONBLOCK)<0 || fcntl(v->wake[i],F_SETFD,FD_CLOEXEC)<0) {
+            close(v->wake[0]);close(v->wake[1]);free(v);return NULL;
+        }
+    }
+    v->interrupt_fd=-1;pthread_mutex_init(&v->mutex,NULL);return v;
 }
 int deck_vnc_connect(DeckVNC *v,const char *host,int port,const char *pass,int ssh_otp) {
     pthread_mutex_lock(&v->mutex);int cancelled=v->cancelled;pthread_mutex_unlock(&v->mutex);
@@ -45,7 +89,7 @@ int deck_vnc_connect(DeckVNC *v,const char *host,int port,const char *pass,int s
     v->client=c; v->password=strdup(pass); rfbClientSetClientData(c,(void*)owner,v);
     free(c->serverHost); c->serverHost=strdup(host); c->serverPort=port;
     c->connectTimeout=8; c->readTimeout=10; c->canHandleNewFBSize=TRUE;
-    c->GetPassword=password; c->MallocFrameBuffer=allocate; c->GotFrameBufferUpdate=updated;
+    c->GetPassword=password; c->MallocFrameBuffer=allocate; c->GotFrameBufferUpdate=updated; c->FinishedFrameBufferUpdate=finished;
     c->GotXCutText=clipboard_latin1;c->GotXCutTextUTF8=clipboard_utf8;
     /* Session Manager's OTP is VNC authentication inside an already authenticated
        SSH tunnel. Do not negotiate a second, unrelated TLS authentication scheme. */
@@ -60,7 +104,7 @@ int deck_vnc_connect(DeckVNC *v,const char *host,int port,const char *pass,int s
         if(setsockopt(c->sock,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))!=0) return 0;
         pthread_mutex_lock(&v->mutex);
         v->interrupt_fd=dup(c->sock);
-        if(v->cancelled) {shutdown(c->sock,SHUT_RDWR);ok=0;}
+        if(v->cancelled || v->interrupt_fd<0) {shutdown(c->sock,SHUT_RDWR);ok=0;}
         pthread_mutex_unlock(&v->mutex);
     }
     /* Own client lifetime and use public initialization APIs, so cancellation can
@@ -76,9 +120,24 @@ int deck_vnc_connect(DeckVNC *v,const char *host,int port,const char *pass,int s
     connecting=NULL;
     free(v->password); v->password=NULL; return ok;
 }
-int deck_vnc_poll(DeckVNC *v) {
-    int n=WaitForMessage(v->client,10000);
-    int ok=n<0 ? 0 : n==0 ? 1 : HandleRFBServerMessage(v->client);
+void deck_vnc_wake(DeckVNC *v) {
+    /* A full pipe already has a pending wake-up. */
+    while(write(v->wake[1],"w",1)<0 && errno==EINTR) {}
+}
+int deck_vnc_incremental(DeckVNC *v) {
+    return SendIncrementalFramebufferUpdateRequest(v->client);
+}
+int deck_vnc_poll(DeckVNC *v,int timeout_ms) {
+    rfbClient *c=v->client;
+    struct pollfd fds[]={{c->sock,POLLIN,0},{v->wake[0],POLLIN,0}};
+    int n=poll(fds,2,c->buffered ? 0:timeout_ms);
+    if(n<0) return errno==EINTR;
+    if(fds[1].revents) {
+        char bytes[256];
+        while(read(v->wake[0],bytes,sizeof(bytes))>0) {}
+    }
+    if(!c->buffered && !fds[0].revents) return 1;
+    int ok=HandleRFBServerMessage(c);
     if(ok && v->client->extendedClipboardServerCapabilities && !v->clipboard_caps_sent) {
         /* Upstream decodes UTF-8 provides but does not advertise the receive
            limit. Request bounded unsolicited text so notify-only servers also
@@ -104,7 +163,9 @@ int deck_vnc_received_bytes(DeckVNC *v, uint64_t *total) {
 int deck_vnc_width(DeckVNC *v) { return v->client->width; }
 int deck_vnc_height(DeckVNC *v) { return v->client->height; }
 const void *deck_vnc_pixels(DeckVNC *v) { return v->client->frameBuffer; }
-int deck_vnc_dirty(DeckVNC *v) { int result=v->dirty; v->dirty=0; return result; }
+DeckDamage deck_vnc_take_damage(DeckVNC *v) {
+    DeckDamage d=v->damage;v->damage=(DeckDamage){0};return d;
+}
 int deck_vnc_auth_failed(DeckVNC *v) { return v->auth_failed; }
 int deck_vnc_pointer(DeckVNC *v,int x,int y,int mask) { return SendPointerEvent(v->client,x,y,mask); }
 int deck_vnc_key(DeckVNC *v,uint32_t key,int down) { return SendKeyEvent(v->client,key,down); }
@@ -131,8 +192,11 @@ int deck_vnc_resize(DeckVNC *v,int w,int h) {
     c->requestedResize=TRUE;
     return 1;
 }
-int deck_vnc_refresh(DeckVNC *v) { return SendFramebufferUpdateRequest(v->client,0,0,v->client->width,v->client->height,FALSE); }
-int deck_vnc_cancel_resize(DeckVNC *v) {v->client->requestedResize=FALSE;return deck_vnc_refresh(v);}
+int deck_vnc_refresh(DeckVNC *v,uint64_t request) {
+    v->requested=request;
+    return SendFramebufferUpdateRequest(v->client,0,0,v->client->width,v->client->height,FALSE);
+}
+int deck_vnc_cancel_resize(DeckVNC *v) {v->client->requestedResize=FALSE;return deck_vnc_refresh(v,v->requested);}
 int deck_vnc_send_clipboard(DeckVNC *v,const char *utf8,int length,const void *latin1,int latin1_length) {
     if(length<0 || length>DECK_CLIPBOARD_LIMIT) return -2;
     if(v->client->extendedClipboardServerCapabilities) return SendClientCutTextUTF8(v->client,(char*)utf8,length);
