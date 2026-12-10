@@ -26,6 +26,7 @@ import DeckCore
     }
     func disconnect(_ s: DesktopSession) {
         if !s.profile.hasVNC {s.terminals.forEach{$0.detach()}}
+        s.sshRequest=nil
         s.resetStream();s.cancelResolution();s.resetClipboard();s.desired=false;s.needsAction=false;s.generation += 1;s.task?.cancel();s.task=nil
         s.releaseInput();s.worker?.stop();s.worker=nil;s.tunnel?.stop();s.tunnel=nil
         s.phase = .disconnected;s.detail="";s.lastError="";s.retryAt=nil;s.lease=InputLease()
@@ -69,6 +70,16 @@ import DeckCore
                     watchdog?.cancel();releasePermit()
                     guard s.generation==generation,s.desired,!Task.isCancelled else {return}
                     s.resetStream();s.worker?.stop();s.worker=nil;s.tunnel?.stop();s.tunnel=nil;self.updateRenderingRates();s.releaseInput();s.resetClipboard();s.lease=InputLease()
+                    if !timedOut, let issue = error as? SSHIssue, !issue.transient {
+                        guard let failure = try? await SSHFailure.diagnose(issue, profile: s.profile),
+                              s.generation == generation, s.desired, !Task.isCancelled else { return }
+                        s.sshRequest = failure.request
+                        s.lastError = failure.localizedDescription
+                        s.detail = s.lastError
+                        s.needsAction = true
+                        s.phase = .needsAttention
+                        return
+                    }
                     let message=(timedOut ? s.lastError:error.localizedDescription).trimmingCharacters(in:.whitespacesAndNewlines)
                     s.lastError=message;s.detail=message
                     let lowered=message.lowercased()

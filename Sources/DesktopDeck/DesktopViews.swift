@@ -36,7 +36,11 @@ struct DesktopTile: View {
                         if !session.isOnline {Color.black.opacity(0.32).allowsHitTesting(false)}
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Open \(session.profile.name)")
-                if session.profile.hasVNC && session.frame==nil {
+                if let request = session.pendingKey, geo.size.height >= 48 {
+                    SSHUnlockButton(model: model, request: request)
+                        .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if session.profile.hasVNC && session.frame==nil {
                     VStack(spacing:8) {
                         if geo.size.height>=92 {Image(systemName:"display").font(.system(size:26,weight:.light)).foregroundStyle(session.tint.opacity(0.5)).allowsHitTesting(false)}
                         if session.desired && !session.needsAction {ProgressView().controlSize(.small).allowsHitTesting(false)}
@@ -95,7 +99,10 @@ struct DesktopPanel: View {
         }
     }
     private var connectionButton: some View {
-        Button(session.needsAction ? "Try again":session.desired ? "Retry now":"Connect"){model.connect(session)}.fixedSize()
+        HStack(spacing: 10) {
+            if let request = session.sshRequest { SSHUnlockButton(model: model, request: request) }
+            Button(session.needsAction ? "Try again":session.desired ? "Retry now":"Connect"){model.connect(session)}
+        }.fixedSize()
     }
 }
 struct TerminalPanel: View {
@@ -125,7 +132,10 @@ struct TerminalPanel: View {
                 Button{_=model.openTerminal(session)}label:{Image(systemName:"plus")}.help("New terminal tab")
                 if let tab=selected {TerminalActions(tab:tab,end:{requestClose(tab)})}
             }.buttonStyle(.borderless).controlSize(.mini).padding(.horizontal,5).frame(height:SplitLayout.tabBarHeight).background(DeckTheme.panel)
-            Group {if let tab=selected {TerminalSurface(tab:tab,focusRequest:model.keyboardFocus(for:session.id,terminal:tab.id))}
+            Group {if let tab=selected {
+                TerminalSurface(tab:tab,focusRequest:model.keyboardFocus(for:session.id,terminal:tab.id))
+                    .overlay { TerminalRecovery(tab: tab, model: model) }
+            }
             else {
                 VStack(spacing:10) {
                     Image(systemName:"terminal").font(.system(size:28,weight:.light)).foregroundStyle(session.tint.opacity(0.6))
@@ -180,6 +190,21 @@ struct TerminalTabButton: View {
         }.buttonStyle(.plain)
             .overlay(alignment:.bottom){Rectangle().fill(selected ? tint:.clear).frame(height:1).allowsHitTesting(false)}
             .onHover{hovering=$0}
+    }
+}
+private struct TerminalRecovery: View {
+    @ObservedObject var tab: TerminalTab
+    @ObservedObject var model: WorkspaceModel
+    var body: some View {
+        if tab.connection.indicator == .attention && !tab.isEnding {
+            VStack(spacing: 8) {
+                Text(tab.status).font(.caption).lineLimit(2).multilineTextAlignment(.center).help(tab.status)
+                HStack {
+                    if let request = tab.sshRequest { SSHUnlockButton(model: model, request: request) }
+                    Button("Try again") { tab.connect() }
+                }.controlSize(.small)
+            }.padding(12).frame(maxWidth: 420).background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 }
 struct TerminalActions: View {

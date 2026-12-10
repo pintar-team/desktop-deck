@@ -61,6 +61,8 @@ struct ConnectionActions: View {
     @ObservedObject var session: DesktopSession
     @ObservedObject var model: WorkspaceModel
     var body: some View {
+        if let request = session.pendingKey { SSHUnlockButton(model: model, request: request) }
+        else if session.profile.usesSSH { Button("Check SSH Key…") { model.inspectKey(session) } }
         Button(session.wantsConnection || session.isOnline ? "Reconnect now":"Connect"){model.connect(session)}
         if session.wantsConnection || session.isOnline {Button("Disconnect"){model.disconnect(session)}}
         if session.attemptNumber>0 {Divider();Text("Attempt \(session.attemptNumber) of \(ConnectionLimits.attempts)")}

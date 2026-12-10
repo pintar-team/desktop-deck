@@ -48,6 +48,10 @@ For an existing checkout, run `git submodule update --init` before building. The
 
 Add a connection from the sidebar. Fill in **SSH** for terminals, **VNC** for a desktop, or both for a tunneled desktop and terminal tabs. Advanced fields are optional overrides. SSH uses your existing configuration, keys, ssh-agent and verified host keys.
 
+Use **Check SSH Key…** in the connection menu to inspect local key and agent status without a new server login. If SSH authentication fails, choose **Unlock SSH Key…** on the affected tile, desktop or terminal. Select an identity from your SSH configuration or browse for a local private key. Enter its passphrase and choose **Unlock & Retry**. The system ssh-add loads the key into your current SSH agent. **Remember in Keychain** is optional. For a permanent nonstandard key path, set IdentityFile in your SSH configuration. A file chosen manually in Deck applies to that connection for the current app run.
+
+Only pending connections that share the selected identity retry. Background connections use batch mode and strict host verification. A key exchange interruption, a changed host key and a signing refusal have separate diagnostics. A public key denial alone cannot establish that a key is locked. The passphrase never enters profile exports, MCP, logs or command arguments.
+
 Click a preview to control it. Use the toolbar to switch between Overview, Desktop, Terminal and Split. The sidebar and filmstrip are independent toggles. Workspace tabs appear when more than one workspace exists.
 
 | Shortcut | Action |

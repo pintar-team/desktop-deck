@@ -12,6 +12,8 @@ import CVNC
     @Published var attemptNumber=0
     @Published var retryCountdown=0
     @Published var lastError=""
+    @Published var sshRequest: SSHRequest?
+    var pendingKey: SSHRequest? { profile.hasVNC ? sshRequest : selectedTab?.sshRequest }
     var attemptSerial=0
     var retryAt: Date?
     var connectedAt: Date?
@@ -191,7 +193,9 @@ import CVNC
     @Published var saved=SavedState()
     @Published var error=""
     @Published var search=""
+    var keyInspection: Task<Void, Never>?
     @Published var profileDraft: ProfileDraft?
+    @Published var sshRequest: SSHRequest?
     @Published var keyboardFocusRequest: KeyboardFocusRequest?
     @Published var isFullScreen=false
     func toggleFullScreen() {(NSApp.keyWindow ?? NSApp.mainWindow)?.toggleFullScreen(nil)}
@@ -331,6 +335,7 @@ import CVNC
         if enableAutoConnect,let session=sessions.first(where:{$0.id==profile.id}),!session.isOnline,!session.wantsConnection {connect(session)}
     }
     func delete(_ session: DesktopSession) {
+        SSHIdentity.shared.forget(session.id)
         disconnect(session); session.terminals.forEach{$0.detach()}
         sessions.removeAll{$0.id==session.id}; observations.removeValue(forKey:session.id); for i in saved.workspaces.indices { saved.workspaces[i].profiles.removeAll{$0==session.id} }
         try? Secrets.set("",profile:session.profile); persist()
@@ -412,5 +417,5 @@ import CVNC
         guard let index=workspace.profiles.firstIndex(of:source),workspace.profiles.indices.contains(index+offset) else {return}
         _=moveInWorkspace(source,relativeTo:workspace.profiles[index+offset],after:offset>0)
     }
-    func stop() {persist();leaseTimer?.invalidate();hostMonitor.stop();network.cancel();sessions.forEach{disconnect($0);$0.terminals.forEach{$0.detach()}};server?.stop()}
+    func stop() {keyInspection?.cancel();persist();leaseTimer?.invalidate();hostMonitor.stop();network.cancel();sessions.forEach{disconnect($0);$0.terminals.forEach{$0.detach()}};server?.stop()}
 }

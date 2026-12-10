@@ -8,7 +8,7 @@ import DeckCore
         signal(SIGPIPE, SIG_IGN)
         let idleSeconds = ProcessInfo.processInfo.environment["DECK_MCP_IDLE_SECONDS"].flatMap(Int.init) ?? 3600
         let transport = CompatibleStdioTransport(idleTimeout: .seconds(max(1, idleSeconds)))
-        let server=Server(name:"desktop-deck",version:"0.3.16",capabilities:.init(tools:.init()))
+        let server=Server(name:"desktop-deck",version:"0.3.17",capabilities:.init(tools:.init()))
         let client=UUID().uuidString
         await server.withMethodHandler(ListTools.self) { _ in
             .init(tools: ToolDefinitions.all.map { definition in

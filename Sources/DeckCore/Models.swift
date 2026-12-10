@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Profile: Codable, Identifiable, Equatable {
+public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public static let defaultTurboVNCDirectory="/opt/TurboVNC"
     public var id: UUID
     public var name: String
@@ -113,7 +113,7 @@ public enum Shell {
     public static func sshArguments(_ p: Profile, interactive: Bool = false) -> [String] {
         var result = ["-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
                       "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-                      "-o", "BatchMode=yes", "-p", String(p.sshPort)]
+                      "-o", "BatchMode=yes", "-o", "UseKeychain=yes", "-p", String(p.sshPort)]
         if !p.hostKeyAlias.isEmpty { result += ["-o", "HostKeyAlias=\(p.hostKeyAlias)"] }
         if !p.sshUser.isEmpty { result += ["-l", p.sshUser] }
         if interactive { result += ["-tt"] }
@@ -130,17 +130,7 @@ public enum Shell {
     }
 
     public static func isTransientSSHFailure(_ message: String) -> Bool {
-        let diagnostic = message.lowercased()
-        // OpenSSH uses exit status 255 for both transport and authentication failures.
-        if ["permission denied", "host key verification failed", "identification has changed",
-            "too many authentication failures"].contains(where: { diagnostic.contains($0) }) { return false }
-        let transientReasons = [
-            "operation timed out", "connection timed out", "network is unreachable",
-            "no route to host", "connection reset by", "connection refused",
-            "connection closed by", "broken pipe", "temporary failure in name resolution",
-            "ssh command exceeded",
-        ]
-        return transientReasons.contains { diagnostic.contains($0) }
+        SSHIssue.classify(message)?.transient == true
     }
 }
 

@@ -55,6 +55,7 @@ final class TerminalTiming: @unchecked Sendable {
     var isOnline: Bool {connection.indicator == .online}
     private func report(_ indicator: ConnectionIndicator,_ message: String) {connection=Connection(indicator:indicator,message:message)}
     private func reportFailure(_ message: String) {desired=false;report(.attention,message)}
+    @Published private(set) var sshRequest: SSHRequest?
     @Published var persistent=false
     @Published private(set) var isEnding=false
     private(set) var tmuxSessionPossible: Bool?
@@ -93,6 +94,7 @@ final class TerminalTiming: @unchecked Sendable {
     }
     private func startConnectionAttempt() {
         guard profile.usesSSH else { reportFailure("SSH is not configured for this profile"); return }
+        sshRequest=nil
         desired=true; reconnect?.cancel(); generation += 1
         let g=generation; report(.connecting,"Connecting")
         if processActive {
@@ -107,10 +109,10 @@ final class TerminalTiming: @unchecked Sendable {
         reconnect=Task { [weak self] in
             guard let self else { return }
             do {
-                var useTmux=false
+                var useTmux = false
                 if profile.terminalMode != "plain" {
-                    let r=try await Commands.ssh(profile,"command -v tmux >/dev/null 2>&1 && printf DECK_TMUX || true")
-                    useTmux=r.contains("DECK_TMUX")
+                    let output = try await Commands.ssh(profile, "command -v tmux >/dev/null 2>&1 && printf DECK_TMUX || true")
+                    useTmux = output.contains("DECK_TMUX")
                 }
                 guard !Task.isCancelled,desired,generation==g else { return }
                 tmuxSessionPossible = tmuxSessionPossible == true || useTmux
@@ -118,15 +120,40 @@ final class TerminalTiming: @unchecked Sendable {
                 let command=persistent ? "exec tmux -L desktop-deck new-session -A -s \(Shell.quote(tmuxName))" : "exec \"${SHELL:-/bin/sh}\" -l"
                 view.startProcess(
                     executable: "/usr/bin/ssh",
-                    args: Shell.sshArguments(profile, interactive: true) + ["--", profile.sshHost, command],
+                    args: Commands.arguments(profile, interactive: true) + ["--", profile.sshHost, command],
                     environment: Shell.sshTerminalEnvironment()
                 )
                 report(.online,persistent ? "Connected · persistent" : "Connected · plain SSH")
             } catch {
-                guard !Task.isCancelled,generation==g else {return}
-                let message = error.localizedDescription
-                if Shell.isTransientSSHFailure(message) { scheduleReconnect(after: message) }
-                else { reportFailure(message) }
+                await handleFailure(error, revision: g)
+            }
+        }
+    }
+    private func handleFailure(_ error: Error, revision: Int) async {
+        guard !Task.isCancelled, generation == revision, desired else { return }
+        let message = error.localizedDescription
+        if let issue = error as? SSHIssue, !issue.transient {
+            guard let failure = try? await SSHFailure.diagnose(issue, profile: profile),
+                  !Task.isCancelled, generation == revision, desired else { return }
+            sshRequest = failure.request
+            reportFailure(failure.localizedDescription)
+        } else if (error as? SSHIssue)?.transient ?? Shell.isTransientSSHFailure(message) {
+            scheduleReconnect(after: message)
+        } else { reportFailure(message) }
+    }
+    // A PTY combines server output with local diagnostics. Never infer a passphrase
+    // request from terminal text. Only probe a plain shell after an early SSH failure.
+    private func checkEarlyExit() {
+        let revision = generation
+        report(.connecting, "Checking SSH connection")
+        reconnect = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await Commands.ssh(profile, "true")
+                guard !Task.isCancelled, generation == revision, desired else { return }
+                reportFailure("SSH shell exited. Reconnect to open a new shell.")
+            } catch {
+                await handleFailure(error, revision: revision)
             }
         }
     }
@@ -147,6 +174,7 @@ final class TerminalTiming: @unchecked Sendable {
     }
     func detach() {
         guard !isEnding else {return}
+        sshRequest=nil
         desired=false; generation += 1; reconnect?.cancel(); stopping=processActive; view.terminate(); report(.offline,"Detached"); lease=InputLease()
     }
     func end() async throws {
@@ -204,6 +232,8 @@ final class TerminalTiming: @unchecked Sendable {
         if persistent {
             if let uptime, uptime >= .seconds(ConnectionLimits.stableSeconds) { retry = 0 }
             scheduleReconnect(after: "SSH connection ended")
+        } else if exitCode == 255, let uptime, uptime < .seconds(10) {
+            checkEarlyExit()
         } else {
             desired=false
             report(exitCode==0 ? .offline:.attention, "Disconnected · reconnect opens a new shell")

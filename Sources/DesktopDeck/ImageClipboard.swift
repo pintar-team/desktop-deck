@@ -155,7 +155,7 @@ actor ImageEncoder {
                     try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
                     let file=directory.appendingPathComponent("image.png");try png.write(to:file)
                     try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
-                    let result=try await Commands.run("/usr/bin/ssh",Shell.sshArguments(snapshot)+["--",Shell.destination(snapshot),command],timeout:45,inputFile:file) {output in
+                    let result=try await Commands.run("/usr/bin/ssh",Commands.arguments(snapshot)+["--",Shell.destination(snapshot),command],timeout:45,inputFile:file) {output in
                         if output.split(whereSeparator:\.isNewline).contains(Substring(marker)) {
                             Task {@MainActor [weak self] in self?.imageReady(id,revision:revision,geometry:geometry,humanRevision:humanRevision,keys:keys)}
                         }

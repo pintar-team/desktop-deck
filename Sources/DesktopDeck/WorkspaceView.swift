@@ -68,6 +68,7 @@ struct WorkspaceView: View {
         .animation(reduceMotion ? nil:.smooth(duration:0.18),value:toolbarVisible)
         .overlay(alignment:.bottom) {if let s=model.focused {FeedbackToast(session:s).padding(.bottom,14)}}
         .onChange(of:chromeMode){_,_ in revealChrome=false;pinnedChrome=false;hideTask?.cancel()}
+        .sheet(item:$model.sshRequest){SSHUnlockSheet(model:model,request:$0)}
         .sheet(item:$model.profileDraft){ProfileEditor(model:model,profile:$0.profile,duplicateSource:$0.duplicateSource)}
         .sheet(isPresented:$editPreset){WorkspacePresetEditor(model:model)}
     }

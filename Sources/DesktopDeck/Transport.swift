@@ -41,14 +41,15 @@ enum Commands {
             if count<=0 {return};capture.append(Data(buffer.prefix(count)))
         }
     }
-    private static func stopOwned(_ task: Process) {
+    static func stopOwned(_ task: Process) {
         guard task.isRunning else {return};task.terminate()
         let deadline=ContinuousClock.now.advanced(by:.milliseconds(200))
         while task.isRunning && ContinuousClock.now<deadline {usleep(10_000)}
         if task.isRunning {kill(task.processIdentifier,SIGKILL)}
     }
     static func ssh(_ p: Profile, _ command: String, timeout: Double = 20) async throws -> String {
-        let r=try await run("/usr/bin/ssh",Shell.sshArguments(p)+["--",Shell.destination(p),command],timeout:timeout)
+        let r=try await run("/usr/bin/ssh",Commands.arguments(p)+["--",Shell.destination(p),command],timeout:timeout)
+        if r.status == 255, let issue = SSHIssue.classify(r.output) { throw issue }
         guard r.status == 0 else { throw DeckError(r.output.trimmingCharacters(in:.whitespacesAndNewlines).prefix(800).description) }
         return r.output
     }
@@ -87,7 +88,7 @@ final class SSHTunnel {
         _=withUnsafeMutablePointer(to:&addr) { $0.withMemoryRebound(to:sockaddr.self,capacity:1) { getsockname(fd,$0,&length) } }
         port=Int(UInt16(bigEndian:addr.sin_port)); close(fd)
         process.executableURL=URL(fileURLWithPath:"/usr/bin/ssh")
-        process.arguments=Shell.sshArguments(profile)+["-o","ExitOnForwardFailure=yes","-N","-L",
+        process.arguments=Commands.arguments(profile)+["-o","ExitOnForwardFailure=yes","-N","-L",
             "127.0.0.1:\(port):\(profile.sessionManager ? "127.0.0.1" : profile.host):\(remotePort)","--",profile.sshHost]
         process.standardInput=FileHandle.nullDevice; process.standardError=pipe; process.standardOutput=FileHandle.nullDevice
         pipe.fileHandleForReading.readabilityHandler = { [capture] in capture.append($0.availableData) }
@@ -103,7 +104,9 @@ final class SSHTunnel {
             if ok==0 { return }
             try await Task.sleep(nanoseconds:50_000_000)
         }
-        throw DeckError(capture.text.isEmpty ? "SSH tunnel did not become ready" : capture.text)
+        let message = capture.text
+        if let issue = SSHIssue.classify(message) { throw issue }
+        throw DeckError(message.isEmpty ? "SSH tunnel did not become ready" : message)
     }
     func stop() { pipe.fileHandleForReading.readabilityHandler=nil; if process.isRunning { process.terminate() } }
     deinit { stop() }
