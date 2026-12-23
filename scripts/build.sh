@@ -37,6 +37,10 @@ xcrun clang -mmacosx-version-min=26.0 -I Vendor/LibVNCServer/src/common -I .nati
   scripts/check-vnc-crypto.c .native/lib/libvncclient.a .native/lib/libcrypto.a \
   -o .build/native/check-vnc-crypto
 OPENSSL_CONF=/dev/null OPENSSL_MODULES=/dev/null .build/native/check-vnc-crypto
+xcrun clang -mmacosx-version-min=26.0 -I Sources/CVNC/include -I .native/include \
+  scripts/check-vnc-lifecycle.c Sources/CVNC/CVNC.c \
+  -L.native/lib -lvncclient -ljpeg -lssl -lcrypto -lz -o .build/native/check-vnc-lifecycle
+.build/native/check-vnc-lifecycle
 echo '[4/5] Building Swift application and MCP'
 swift build -c "$MODE" --jobs 4 \
   -Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" \

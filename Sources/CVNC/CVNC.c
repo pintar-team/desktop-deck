@@ -76,11 +76,13 @@ DeckVNC *deck_vnc_create(void) {
     if(!v) return NULL;
     if(pipe(v->wake)<0) {free(v);return NULL;}
     for(int i=0;i<2;++i) {
-        if(fcntl(v->wake[i],F_SETFL,O_NONBLOCK)<0 || fcntl(v->wake[i],F_SETFD,FD_CLOEXEC)<0) {
-            close(v->wake[0]);close(v->wake[1]);free(v);return NULL;
-        }
+        if(fcntl(v->wake[i],F_SETFL,O_NONBLOCK)<0 || fcntl(v->wake[i],F_SETFD,FD_CLOEXEC)<0) goto failed;
     }
-    v->interrupt_fd=-1;pthread_mutex_init(&v->mutex,NULL);return v;
+    if(pthread_mutex_init(&v->mutex,NULL)!=0) goto failed;
+    v->interrupt_fd=-1;
+    return v;
+failed:
+    close(v->wake[0]);close(v->wake[1]);free(v);return NULL;
 }
 int deck_vnc_connect(DeckVNC *v,const char *host,int port,const char *pass,int ssh_otp) {
     pthread_mutex_lock(&v->mutex);int cancelled=v->cancelled;pthread_mutex_unlock(&v->mutex);
@@ -101,9 +103,10 @@ int deck_vnc_connect(DeckVNC *v,const char *host,int port,const char *pass,int s
     if(ok) {
         /* A lost tunnel must become a failed write, never terminate every desktop. */
         int one=1;
-        if(setsockopt(c->sock,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))!=0) return 0;
+        if(fcntl(c->sock,F_SETFD,FD_CLOEXEC)<0 ||
+           setsockopt(c->sock,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one))!=0) return 0;
         pthread_mutex_lock(&v->mutex);
-        v->interrupt_fd=dup(c->sock);
+        v->interrupt_fd=fcntl(c->sock,F_DUPFD_CLOEXEC,0);
         if(v->cancelled || v->interrupt_fd<0) {shutdown(c->sock,SHUT_RDWR);ok=0;}
         pthread_mutex_unlock(&v->mutex);
     }
@@ -211,6 +214,8 @@ void deck_vnc_free(DeckVNC *v) {
     free(v->pixels);free(v->clipboard);
     if(v->client) { v->client->frameBuffer=NULL; rfbClientCleanup(v->client); }
     if(v->interrupt_fd>=0) close(v->interrupt_fd);
+    close(v->wake[0]);
+    close(v->wake[1]);
     pthread_mutex_destroy(&v->mutex);free(v->password); free(v);
 }
 void deck_vnc_interrupt(DeckVNC *v) {
