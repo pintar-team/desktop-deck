@@ -11,8 +11,7 @@ import CVNC
                 promisedImage?.cancel();promisedImage=nil
                 sequence = -1;connectionRevision = -1
                 blendTimer?.invalidate();blendTimer=nil;setNeedsDisplay(bounds)
-                modifiers=[];downSymbols.removeAll();pointerPresses.removeAll();panRevision=nil
-                wheel.reset()
+                resetGestures()
             }
         }
     }
@@ -25,8 +24,6 @@ import CVNC
     private var blendTimer: Timer?
     private var sequence = -1
     private var connectionRevision = -1
-    private var modifiers=NSEvent.ModifierFlags()
-    private var downSymbols=[UInt16:(revision:Int,keys:[UInt32])]()
     private struct PointerRevision: Equatable {let connection: Int,geometry: Int}
     private var pointerPresses=[Int:PointerRevision]()
     private var panRevision: Int?
@@ -120,17 +117,20 @@ import CVNC
         let location=convert(event.locationInWindow,from:nil);return transform.remote(x:location.x,y:location.y,clamp:clamp)
     }
     private func mouse(_ event: NSEvent,button: Int?,down: Bool?) {
-        guard interactive,let s=session,s.active else {return}
+        guard let s = eventSession(event) else {return}
         let revision=PointerRevision(connection:s.connectionRevision,geometry:s.geometry)
         if let button,down==false, pointerPresses.removeValue(forKey:button) != revision {return}
         let dragging=event.type == .leftMouseDragged || event.type == .rightMouseDragged || event.type == .otherMouseDragged
         if dragging && !pointerPresses.values.contains(revision) {return}
-        guard let p=point(event,clamp:down==false || dragging) else {return}
+        guard let p=point(event,clamp:down==false || dragging) else {
+            if down == false { s.releaseInput() }
+            return
+        }
         s.humanInput(invalidatePendingPaste:event.type != .mouseMoved)
         if let button,down==true {window?.makeFirstResponder(self);pointerPresses[button]=revision}
         var mask=s.mask
         if let button,let down { if down { mask |= button } else { mask &= ~button } }
-        s.pointer(p.0,p.1,mask)
+        if !s.pointer(p.0,p.1,mask), button != nil { s.releaseInput() }
     }
     override func mouseDown(with e: NSEvent) {
         if e.modifierFlags.contains(.option),interactive,let session,session.active {
@@ -150,7 +150,7 @@ import CVNC
     override func rightMouseDragged(with e: NSEvent) { mouse(e,button:nil,down:nil) }
     override func otherMouseDragged(with e: NSEvent) {mouse(e,button:nil,down:nil)}
     override func scrollWheel(with e: NSEvent) {
-        guard interactive, let s = session, s.active else { wheel.reset(); return }
+        guard let s = eventSession(e) else { wheel.reset(); return }
         if e.modifierFlags.contains(.option) {
             wheel.reset()
             s.humanInput()
@@ -174,11 +174,33 @@ import CVNC
         s.scroll(p.0, p.1, steps: steps)
     }
     override func magnify(with e: NSEvent) { guard let s=session else { return };s.humanInput();s.zoom=min(8,max(0.25,s.zoom*(1+e.magnification))); setNeedsDisplay(bounds) }
-    override func resignFirstResponder() -> Bool {session?.releaseInput();modifiers=[];downSymbols.removeAll();pointerPresses.removeAll();panRevision=nil;wheel.reset();return super.resignFirstResponder()}
-    @objc func paste(_ sender: Any?) {modifiers=[];session?.pasteMacClipboard()}
-    @objc func copy(_ sender: Any?) {modifiers=[];session?.shortcut([0xffe3,0x63])}
+    func resetGestures() {
+        pointerPresses.removeAll()
+        panRevision = nil
+        wheel.reset()
+    }
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        if interactive, session?.inputView === self { session?.beginInput() }
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        if interactive, session?.inputView === self { session?.releaseInput() }
+        return super.resignFirstResponder()
+    }
+    @objc func paste(_ sender: Any?) {
+        guard interactive, let session, session.hasKeyboardFocus else { return }
+        session.pasteMacClipboard()
+    }
+    @objc func copy(_ sender: Any?) {
+        guard interactive, let session, session.hasKeyboardFocus else { return }
+        session.shortcut([0xffe3,0x63])
+    }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow==nil {promisedImage?.cancel();promisedImage=nil}
+        if window != nil && window !== newWindow {
+            if interactive, session?.inputView === self { session?.releaseInput() }
+            promisedImage?.cancel();promisedImage=nil
+        }
         super.viewWillMove(toWindow:newWindow)
     }
     override func viewDidMoveToWindow() {super.viewDidMoveToWindow();if interactive {focusRequest?.schedule(on:self)}}
@@ -192,27 +214,28 @@ import CVNC
         let location=convert(sender.draggingLocation,from:nil)
         guard transform.remote(x:location.x,y:location.y) != nil else {return false}
         do {
+            session.humanInput();session.releaseInput()
             promisedImage?.cancel();promisedImage=nil
             window?.makeKeyAndOrderFront(nil);NSApp.activate();window?.makeFirstResponder(self)
             guard let receiver=try PromisedImageDrop.receiver(from:sender.draggingPasteboard) else {
                 guard let data=try ImageClipboard.read(sender.draggingPasteboard) else {session.showFeedback("Drop an image file");return false}
                 session.pasteImage(data);return true
             }
-            session.humanInput();let revision=session.connectionRevision,geometry=session.geometry,human=session.humanActionRevision
+            let revision=session.connectionRevision,geometry=session.geometry,human=session.inputActionRevision
             promisedImage=try PromisedImageDrop(receiver) {[weak self,weak session] data,error in
                 guard let self,let session else {return};self.promisedImage=nil
                 if let error {session.showFeedback(error);return}
-                guard self.session?.id==session.id,session.active,session.connectionRevision==revision,session.geometry==geometry,session.humanActionRevision==human,self.window?.firstResponder === self else {session.showFeedback("Image drop cancelled — screen changed");return}
+                guard self.session?.id==session.id,session.active,session.connectionRevision==revision,session.geometry==geometry,session.inputActionRevision==human,self.window?.firstResponder === self else {session.showFeedback("Image drop cancelled — screen changed");return}
                 if let data {session.pasteImage(data)}
             }
             return true
         } catch {session.showFeedback(error.localizedDescription);return false}
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if interactive,window?.firstResponder === self,event.modifierFlags.contains(.command) {
+        if target(event) != nil, event.modifierFlags.contains(.command) {
             switch event.charactersIgnoringModifiers?.lowercased() {
-            case "v":paste(nil);return true
-            case "c":copy(nil);return true
+            case "v": if !event.isARepeat { paste(nil) }; return true
+            case "c": if !event.isARepeat { copy(nil) }; return true
             default:break
             }
         }
@@ -225,23 +248,43 @@ import CVNC
         let characters = isShortcut ? event.charactersIgnoringModifiers : event.characters
         return (characters ?? "").unicodeScalars.map { deck_vnc_keysym($0.value) }
     }
+    private static let modifierMap: [(NSEvent.ModifierFlags, UInt32, UInt16, UInt16)] = [
+        (.shift, 0xffe1, 56, 60), (.control, 0xffe3, 59, 62),
+        (.option, 0xffe9, 58, 61), (.command, 0xffeb, 55, 54)
+    ]
+    private func flags(_ e: NSEvent) -> Set<UInt32> {
+        Set(Self.modifierMap.compactMap { e.modifierFlags.contains($0.0) ? $0.1 : nil })
+    }
+    private func eventSession(_ e: NSEvent) -> DesktopSession? {
+        guard interactive, let s = session, s.active, s.inputView === self,
+              let window, window.isKeyWindow, e.window === window,
+              e.timestamp >= s.inputSince else { return nil }
+        return s
+    }
+    private func target(_ e: NSEvent) -> DesktopSession? {
+        guard window?.firstResponder === self else { return nil }
+        return eventSession(e)
+    }
     override func keyDown(with e: NSEvent) {
-        guard interactive,let s=session,s.active else {return};s.humanInput()
-        let keys: [UInt32]
-        if let binding=downSymbols[e.keyCode],binding.revision==s.connectionRevision {keys=binding.keys}
-        else {keys=symbols(e)}
-        downSymbols[e.keyCode]=(s.connectionRevision,keys)
-        for key in keys {s.key(key,down:true)}
+        guard let s = target(e), !e.isARepeat || s.keys.hasBinding(e.keyCode) else { return }
+        s.humanInput()
+        let symbols = symbols(e)
+        if !s.changeKeys({ state in
+            var events = state.flags(flags(e))
+            events += state.down(e.keyCode, symbols: symbols, repeatKey: e.isARepeat)
+            return events
+        }) { s.releaseInput(); s.showFeedback("Input queue is full") }
     }
     override func keyUp(with e: NSEvent) {
-        guard interactive,let s=session,let binding=downSymbols.removeValue(forKey:e.keyCode),binding.revision==s.connectionRevision else {return}
-        for key in binding.keys {s.key(key,down:false)}
+        guard let s = target(e), s.keys.hasBinding(e.keyCode) else { return }
+        s.changeKeys { $0.up(e.keyCode) }
     }
     override func flagsChanged(with e: NSEvent) {
-        guard interactive,let s=session else { return }; s.humanInput(invalidatePendingPaste:false)
-        for (flag,key):(NSEvent.ModifierFlags,UInt32) in [(.shift,0xffe1),(.control,0xffe3),(.option,0xffe9),(.command,0xffeb)] {
-            if e.modifierFlags.contains(flag) != modifiers.contains(flag) { s.key(key,down:e.modifierFlags.contains(flag)) }
-        }; modifiers=e.modifierFlags
+        guard let s = target(e),
+              let changed = Self.modifierMap.first(where: { $0.2 == e.keyCode || $0.3 == e.keyCode }) else { return }
+        let current = flags(e)
+        s.humanInput(invalidatePendingPaste: current.contains(changed.1))
+        if !s.changeKeys({ $0.flags(current, changed: changed.1) }) { s.releaseInput() }
     }
 }
 struct RemoteSurface: NSViewRepresentable {
@@ -259,8 +302,15 @@ struct RemoteSurface: NSViewRepresentable {
         if view.session?.id != session.id,let previous=view.session,previous.inputView === view {previous.releaseInput();previous.inputView=nil}
         view.session=session;view.interactive=interactive
         view.focusRequest=interactive ? focusRequest:nil
-        if interactive {session.inputView=view;session.viewport=view.bounds.size}
-        else if session.inputView === view {session.inputView=nil}
+        if interactive {
+            if session.inputView !== view {
+                if session.inputView != nil { session.releaseInput() }
+                session.inputView = view
+                session.beginInput()
+            }
+            session.viewport=view.bounds.size
+        }
+        else if session.inputView === view {session.releaseInput();session.inputView=nil}
         view.smoothPreview=smoothing && !reduceMotion
         if view.drawableVisible {view.setNeedsDisplay(view.bounds)}
         view.focusRequest?.schedule(on:view)

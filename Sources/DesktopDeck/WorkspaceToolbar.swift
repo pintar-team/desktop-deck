@@ -29,7 +29,7 @@ struct FocusedConnectionControls: View {
         Spacer(minLength:4)
         HStack(spacing:5) {
             if model.viewMode.showsDesktop {
-                RemoteInputMenu(session:session).fixedSize()
+                RemoteInputMenu(session:session, model:model).fixedSize()
                 Menu {
                     Button("Fit entire desktop"){session.zoom=1;session.pan = .zero}
                     Button("100% pixels") {if let view=session.inputView,session.frame != nil,let window=view.window,

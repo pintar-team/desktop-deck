@@ -28,9 +28,16 @@ struct FrameUpdate {
     }
 }
 final class VNCWorker: @unchecked Sendable {
-    enum Event { case pointer(Int,Int,Int), key(UInt32,Bool), quality(Int,Int), resize(Int,Int), refresh(Int), cancelResize, clipboard(String) }
-    private let lock=NSLock()
-    private var cancelled=false, events=[Event](), pendingFrame=false,pendingClipboard=false
+    typealias Event = VNCEvent
+    private static let decoders = DispatchGroup()
+    // Only on application exit. Workers can release on the old socket without
+    // callbacks to the main thread. All sessions share one shutdown deadline.
+    static func finishShutdown() {
+        _ = decoders.wait(timeout: .now() + .milliseconds(300))
+    }
+    private let lock = NSLock()
+    private var queue = VNCEventQueue()
+    private var cancelled = false, connected = false, pendingFrame = false, pendingClipboard = false
     private var interval: Double=0.1
     private var handle: OpaquePointer?
     var onFrame: ((FrameUpdate)->Void)?
@@ -46,43 +53,60 @@ final class VNCWorker: @unchecked Sendable {
         return total
     }
     private func wakeLocked() { if let handle { deck_vnc_wake(handle) } }
-    func enqueue(_ event: Event) {
-        lock.lock(); defer { lock.unlock() }
-        guard !cancelled else { return }
-        if case .pointer(_,_,let mask)=event,let previous=events.last,case .pointer(_,_,let prior)=previous,mask==prior {
-            events[events.count-1]=event; return
-        }
-        defer { if events.count <= 1 { wakeLocked() } }
-        guard events.count<16384 else { cancelled=true; events.removeAll(); return }; events.append(event)
-    }
+    @discardableResult func enqueue(_ event: Event) -> Bool { enqueueBatch([event]) }
     func enqueueBatch(_ commands: [Event]) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !cancelled,events.count+commands.count<=16384 else { return false }; let wake=events.isEmpty; events.append(contentsOf:commands); if wake {wakeLocked()}; return true
+        lock.withLock {
+            let wake = queue.isEmpty
+            guard !cancelled, queue.append(commands) else { return false }
+            if wake { wakeLocked() }
+            return true
+        }
     }
     func setFPS(_ fps: Double) {
         lock.lock(); defer {lock.unlock()}
         let next=1/max(fps,1.0/60)
         if interval != next {interval=next;wakeLocked()}
     }
-    func stop() { lock.lock(); cancelled=true; events.removeAll(); if let handle {deck_vnc_wake(handle);deck_vnc_interrupt(handle)};lock.unlock() }
-    private func take() -> (Bool,[Event],Double,Bool,Bool) {
-        lock.lock(); defer { lock.unlock() }; let result=(cancelled,events,interval,pendingFrame,pendingClipboard); events.removeAll(keepingCapacity:true); return result
+    func stop() {
+        lock.withLock {
+            guard !cancelled else { return }
+            cancelled = true
+            queue = VNCEventQueue()
+            guard let handle else { return }
+            guard connected else { deck_vnc_interrupt(handle); return }
+            // Let the socket owner release only the keys it actually sent.
+            // A stalled decoder or write must not hold the tunnel indefinitely.
+            wakeLocked()
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                guard let self else { return }
+                self.lock.withLock { if let client = self.handle { deck_vnc_interrupt(client) } }
+            }
+        }
     }
-    func start(host: String,port: Int,password: String,sshOTP: Bool=false) {
+    private func take() -> (Bool,[Event],Double,Bool,Bool) {
+        lock.withLock { (cancelled, queue.drain(), interval, pendingFrame, pendingClipboard) }
+    }
+    func start(host: String,port: Int,password: String,sshOTP: Bool=false,tunnel: SSHTunnel? = nil) {
+        Self.decoders.enter()
         Thread.detachNewThread { [self] in
+            defer { Self.decoders.leave() }
+            defer { tunnel?.stop() }
             guard let client=deck_vnc_create() else { DispatchQueue.main.async { self.onClosed?(false,false) }; return }
             lock.lock();handle=client;let alreadyCancelled=cancelled;lock.unlock()
             if alreadyCancelled {deck_vnc_interrupt(client)}
-            defer {lock.lock();handle=nil;deck_vnc_free(client);lock.unlock()}
+            defer { lock.withLock { cancelled = true; handle = nil }; deck_vnc_free(client) }
             let ok=deck_vnc_connect(client,host,Int32(port),password,sshOTP ? 1:0) != 0
             if !ok { let auth=deck_vnc_auth_failed(client) != 0; DispatchQueue.main.async { self.onClosed?(false,auth) }; return }
+            lock.withLock { connected = true }
+            var wire = VNCInputState()
             DispatchQueue.main.async { self.onConnected?() }
             var lastRequest=ProcessInfo.processInfo.systemUptime
             var sequence=0,valid=true,needsRequest=false
             var size=CGSize.zero
-            while valid {
+            stream: while valid {
                 let (stop,commands,interval,pending,clipboardPending)=take(); if stop { break }
                 for event in commands {
+                    if lock.withLock({ cancelled }) { break stream }
                     let sent: Int32
                     switch event {
                     case .pointer(let x,let y,let mask): sent=deck_vnc_pointer(client,Int32(x),Int32(y),Int32(mask))
@@ -106,6 +130,7 @@ final class VNCWorker: @unchecked Sendable {
                         sent=result<0 ? 1:result
                     }
                     if sent==0 { valid=false; break }
+                    wire.record(event)
                 }
                 if !valid { break }
                 // Coalesce damage in the decoder until the UI accepts the prior patch.
@@ -149,6 +174,15 @@ final class VNCWorker: @unchecked Sendable {
                     } else {timeout=Int32(ceil(remaining*1000))}
                 }
                 valid=deck_vnc_poll(client,timeout) != 0
+            }
+            if valid && lock.withLock({ cancelled }) {
+                for release in wire.releases {
+                    switch release {
+                    case .key(let key, _): _ = deck_vnc_key(client, key, 0)
+                    case .pointer(let x, let y, _): _ = deck_vnc_pointer(client, Int32(x), Int32(y), 0)
+                    default: break
+                    }
+                }
             }
             DispatchQueue.main.async { self.onClosed?(true,false) }
         }

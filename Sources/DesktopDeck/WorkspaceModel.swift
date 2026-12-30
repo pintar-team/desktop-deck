@@ -20,15 +20,16 @@ import CVNC
     @Published var previousDisplay: String?
     @Published var remoteClipboard: String?
     @Published var clipboardStatus="Idle"
-    @Published var heldModifiers=Set<UInt32>()
+    private(set) var keys = RemoteKeys()
+    private(set) var inputSince = ProcessInfo.processInfo.systemUptime
     @Published var feedback: FeedbackNotice?
     weak var inputView: RemoteMetalView?
     var clipboardInFlight=false
     @Published var imageUploading=false
     var imageTransfer: Task<Void,Never>?
     var imageTransferID: UUID?
-    var humanActionRevision=0
-    var clipboardPasteKeys: [UInt32]?
+    var inputActionRevision=0
+    var pendingPaste: PendingPaste?
     var clipboardFeedback="Clipboard sent"
     var copyFeedbackIntent=CopyFeedbackIntent()
     var selectedTab: TerminalTab? {terminals.first{$0.id==selectedTerminal}}
@@ -103,7 +104,6 @@ import CVNC
     var worker: VNCWorker?
     var tunnel: SSHTunnel?
     var task: Task<Void,Never>?
-    var pressed=Set<UInt32>()
     var mask=0
     var lastPoint=(0,0)
     var lastFrameTime=Date.distantPast
@@ -120,34 +120,77 @@ import CVNC
         for item in details.map({$0.trimmingCharacters(in:.whitespacesAndNewlines)}) where !item.isEmpty && item != summary && !lines.contains(item) {lines.append(item)}
         return lines.joined(separator:"\n")
     }
-    func humanInput(invalidatePendingPaste: Bool=true) {if invalidatePendingPaste {humanActionRevision += 1};if lease.owner != nil {releaseInput()}; lease.human() }
-    func releaseInput() {
-        for key in pressed { worker?.enqueue(.key(key,false)) }; pressed.removeAll()
-        heldModifiers.removeAll()
-        if mask != 0 {mask=0;worker?.enqueue(.pointer(lastPoint.0,lastPoint.1,0))}
+    func beginInput() { inputSince = ProcessInfo.processInfo.systemUptime }
+
+    func humanInput(invalidatePendingPaste: Bool = true) {
+        if invalidatePendingPaste { inputActionRevision += 1 }
+        if lease.owner != nil { releaseInput() }
+        lease.human()
     }
-    func key(_ value: UInt32,down: Bool) {
-        guard active else { return }
-        if down,(value==0x63 || value==0x43),pressed.contains(0xffe3) {copyFeedbackIntent.request()}
-        if down { pressed.insert(value) } else { pressed.remove(value) }
-        worker?.enqueue(.key(value,down))
+
+    func acquireInput(_ client: String, generation: Int, expectedGeometry: Int) throws {
+        guard active, connectionRevision == generation, geometry == expectedGeometry else {
+            throw DeckError("STALE_SESSION: refresh screenshot or terminal state")
+        }
+        guard !keys.humanActive, lease.owner != nil || mask == 0 else { throw DeckError("INPUT_BUSY: human input held") }
+        if lease.owner != nil && Date() >= lease.expiry { releaseInput(); lease = InputLease() }
+        try lease.acquire(client)
     }
-    func pointer(_ x: Int,_ y: Int,_ buttons: Int) {
-        guard active,let frame,x>=0,y>=0,x<frame.width,y<frame.height else { return }
-        mask=buttons; lastPoint=(x,y); worker?.enqueue(.pointer(x,y,buttons))
+
+    @discardableResult func changeKeys(_ edit: (inout RemoteKeys) -> [VNCEvent]) -> Bool {
+        guard active, let worker else { return false }
+        var next = keys
+        let events = edit(&next)
+        guard events.isEmpty || worker.enqueueBatch(events) else { return false }
+        if next.held != keys.held { objectWillChange.send() }
+        keys = next
+        if next.pressed.contains(0xffe3) && (events.contains(.key(0x63, true)) || events.contains(.key(0x43, true))) {
+            copyFeedbackIntent.request()
+        }
+        return true
     }
-    func scroll(_ x: Int, _ y: Int, steps: Int) {
-        guard steps != 0, active, let frame, x >= 0, y >= 0, x < frame.width, y < frame.height else { return }
+
+    func releaseInput(physicalOnly: Bool = false) {
+        beginInput()
+        inputActionRevision += 1
+        inputView?.resetGestures()
+        var next = keys
+        var releases = next.release(physicalOnly: physicalOnly)
+        let releasePointer = mask != 0 && (!physicalOnly || lease.owner == nil)
+        if releasePointer { releases.append(.pointer(lastPoint.0, lastPoint.1, 0)) }
+        // Reserved queue space guarantees these releases unless the worker has
+        // stopped. Its own socket state then owns the final release.
+        if let worker, !releases.isEmpty, !worker.enqueueBatch(releases) { return }
+        if keys.held != next.held { objectWillChange.send() }
+        keys = next
+        if releasePointer { mask = 0 }
+    }
+
+    @discardableResult func pointer(_ x: Int, _ y: Int, _ buttons: Int, click: Bool = false) -> Bool {
+        guard active, let frame, x >= 0, y >= 0, x < frame.width, y < frame.height else { return false }
+        var events: [VNCEvent] = [.pointer(x, y, buttons)]
+        if click { events.append(.pointer(x, y, mask)) }
+        guard worker?.enqueueBatch(events) == true else { return false }
+        if !click { mask = buttons }
+        lastPoint = (x, y)
+        return true
+    }
+    @discardableResult func scroll(_ x: Int, _ y: Int, steps: Int) -> Bool {
+        guard steps != 0, active, let frame, x >= 0, y >= 0, x < frame.width, y < frame.height else { return false }
         let wheelMask = mask | (steps > 0 ? 8 : 16)
         let detent: [VNCWorker.Event] = [.pointer(x, y, wheelMask), .pointer(x, y, mask)]
         let events = Array(repeating: detent, count: Int(min(steps.magnitude, 40))).flatMap { $0 }
-        if worker?.enqueueBatch(events) == true { lastPoint = (x, y) }
+        guard worker?.enqueueBatch(events) == true else { return false }
+        lastPoint = (x, y)
+        return true
     }
     func text(_ text: String) throws {
+        let alreadyDown = keys.pressed
         var commands=[VNCWorker.Event]()
         for scalar in text.unicodeScalars {
             let key: UInt32=scalar.value==10 ? 0xff0d : deck_vnc_keysym(scalar.value)
-            commands.append(.key(key,true)); commands.append(.key(key,false))
+            commands.append(.key(key,true))
+            if !alreadyDown.contains(key) { commands.append(.key(key,false)) }
         }
         guard worker?.enqueueBatch(commands)==true else { throw DeckError("INPUT_BACKPRESSURE: input was not queued; inspect before retrying") }
     }
@@ -159,9 +202,9 @@ import CVNC
         guard active,let worker else {throw DeckError("Connect before changing remote resolution")}
         guard (320...8192).contains(width),(200...8192).contains(height),width*height<=33554432 else {throw DeckError("Supported request range: 320–8192 × 200–8192, up to 32 megapixels")}
         if frame?.width==width && frame?.height==height {resolutionStatus="\(width) × \(height) · current";return}
+        guard worker.enqueue(.resize(width,height)) else { throw DeckError("INPUT_BACKPRESSURE: resize was not queued") }
         resizeRequest += 1;let request=resizeRequest,revision=connectionRevision
         pendingResolution=(width,height);resolutionStatus="Requesting \(width) × \(height)…"
-        worker.enqueue(.resize(width,height))
         Task { [weak self] in
             try? await Task.sleep(nanoseconds:6_000_000_000)
             guard let self,resizeRequest==request,pendingResolution != nil else {return}
@@ -189,6 +232,7 @@ import CVNC
 }
 
 @MainActor final class WorkspaceModel: ObservableObject {
+    var keyboardMenuTracking = false
     @Published var sessions=[DesktopSession]()
     @Published var saved=SavedState()
     @Published var error=""
@@ -264,7 +308,14 @@ import CVNC
         guard let request=keyboardFocusRequest,request.profile==profile,request.terminal==terminal else {return nil}
         return request
     }
-    func updateWorkspace(_ edit: (inout WorkspacePreset)->Void) {edit(&saved.workspaces[workspaceIndex]);saved.workspaces[workspaceIndex].normalize();updateRenderingRates();persist()}
+    func updateWorkspace(_ edit: (inout WorkspacePreset)->Void) {
+        let previous = focused
+        edit(&saved.workspaces[workspaceIndex])
+        saved.workspaces[workspaceIndex].normalize()
+        if previous !== focused || !workspace.focusMode, previous?.inputView != nil { previous?.releaseInput() }
+        updateRenderingRates()
+        persist()
+    }
     weak var viewerWindow: NSWindow?
     var visibleTiles = [UUID:UUID]()
     func persist() {

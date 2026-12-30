@@ -69,7 +69,7 @@ final class ControlServer: @unchecked Sendable {
         switch tool {
         case "profiles_manage":return try manageProfiles(a)
         case "workspace_transfer":return try transferConfiguration(a)
-        case "connections_list": return ["version":"0.3.18","keyboardFocus":keyboardFocusRequest?.status ?? "idle","window":WindowLayout.info(NSApp.mainWindow),"profiles":sessions.map { s in
+        case "connections_list": return ["version":"0.3.19","keyboardFocus":keyboardFocusRequest?.status ?? "idle","window":WindowLayout.info(NSApp.mainWindow),"profiles":sessions.map { s in
             ["id":s.id.uuidString,"name":s.profile.name,"state":s.state,"detail":s.detail,"generation":s.connectionRevision,"geometry":s.geometry,"width":s.frame?.width ?? 0,"height":s.frame?.height ?? 0,"ssh":s.profile.usesSSH,"vnc":s.profile.hasVNC,"sessionManager":s.profile.sessionManager,"quality":s.profile.quality,"rendering":s.renderingInfo,"view":s.surfaceMode,"viewState":s.viewState,"resolutionStatus":s.resolutionStatus,"attempt":s.attemptNumber,"maxAttempts":ConnectionLimits.attempts,"retryIn":s.retryCountdown,"lastError":s.lastError,"hostMetrics":s.hostMetrics?.rpc ?? [:],"metricsError":s.hostMetricsError,"activity":s.activity.map{["perSecond":$0.perSecond,"unit":$0.unit,"segments":$0.segments] as [String:Any]} ?? [:]] as [String:Any]
         }]
         case "connection_control":
@@ -95,28 +95,36 @@ final class ControlServer: @unchecked Sendable {
             switch string("action") {
             case "read":return ["text":s.remoteClipboard ?? "","available":s.remoteClipboard != nil,"generation":s.connectionRevision,"geometry":s.geometry,"pending":s.clipboardInFlight,"status":s.clipboardStatus]
             case "write":
-                try s.lease.acquire(client)
-                try s.lease.validate(client,generation:s.connectionRevision,expectedGeneration:int("generation",-1),geometry:s.geometry,expectedGeometry:int("geometry",-1),connected:s.active)
-                try s.sendClipboard(string("text"),pasteKeys:a["paste"] as? Bool == true ? [0xffe3,0x76]:nil,human:false)
+                try s.acquireInput(client, generation: int("generation", -1), expectedGeometry: int("geometry", -1))
+                try s.sendClipboard(string("text"),pasteKeys:a["paste"] as? Bool == true ? [0xffe3,0x76]:nil)
                 return ["accepted":true,"completion":"clipboard transfer queued"]
             default:throw DeckError("Expected clipboard read or write")
             }
         case "screen_input":
-            let s=try session(); try s.lease.acquire(client)
-            try s.lease.validate(client,generation:s.connectionRevision,expectedGeneration:int("generation",-1),geometry:s.geometry,expectedGeometry:int("geometry",-1),connected:s.active)
+            let s=try session()
+            try s.acquireInput(client, generation: int("generation", -1), expectedGeometry: int("geometry", -1))
             s.boostForMCP()
             let x=int("x",s.lastPoint.0),y=int("y",s.lastPoint.1),button=int("button",1)
             guard (1...3).contains(button),x>=0,y>=0,x<(s.frame?.width ?? 0),y<(s.frame?.height ?? 0) else { throw DeckError("Input outside framebuffer or invalid button") }
+            let accepted: Bool
             switch string("action") {
-            case "move": s.pointer(x,y,s.mask)
-            case "click": let original=s.mask;s.pointer(x,y,original | (1<<(button-1)));s.pointer(x,y,original)
-            case "down": s.pointer(x,y,s.mask | (1<<(button-1)))
-            case "up": s.pointer(x,y,s.mask & ~(1<<(button-1)))
-            case "scroll": s.scroll(x, y, steps: int("delta"))
-            case "key": guard let key=UInt32(exactly:int("key")) else { throw DeckError("Invalid keysym") }; s.key(key,down:a["down"] as? Bool ?? true)
-            case "text": guard string("text").utf8.count<=4096 else { throw DeckError("Text exceeds 4096 bytes") }; try s.text(string("text"))
+            case "move": accepted = s.pointer(x,y,s.mask)
+            case "click": accepted = s.pointer(x,y,s.mask | (1<<(button-1)),click:true)
+            case "down": accepted = s.pointer(x,y,s.mask | (1<<(button-1)))
+            case "up": accepted = s.pointer(x,y,s.mask & ~(1<<(button-1)))
+            case "scroll": accepted = s.scroll(x,y,steps:int("delta"))
+            case "key":
+                guard let key=UInt32(exactly:int("key")) else { throw DeckError("Invalid keysym") }
+                accepted = s.changeKeys { $0.remote(key, down: a["down"] as? Bool ?? true) }
+            case "text":
+                guard string("text").utf8.count<=4096 else { throw DeckError("Text exceeds 4096 bytes") }
+                try s.text(string("text"))
+                accepted = true
             default: throw DeckError("Unknown input action")
-            }; return ["accepted":true,"completion":"input queued"]
+            }
+            guard accepted else { throw DeckError("INPUT_BACKPRESSURE: input was not queued; inspect before retrying") }
+            s.inputActionRevision += 1
+            return ["accepted":true,"completion":"input queued"]
         case "screen_view":
             let s=try session()
             let mode=string("mode")

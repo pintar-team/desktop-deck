@@ -142,8 +142,8 @@ actor ImageEncoder {
             guard !clipboardInFlight else {throw DeckError("Clipboard transfer is still in progress")}
             let id=UUID(),snapshot=profile,revision=connectionRevision,geometry=geometry
             let command=try ImageClipboard.command(profile,token:id.uuidString),marker="DECK_IMAGE_READY_"+id.uuidString
-            cancelImageTransfer();humanInput();releaseInput()
-            let humanRevision=humanActionRevision
+            cancelImageTransfer()
+            let humanRevision=inputActionRevision
             inputView?.window?.makeFirstResponder(inputView)
             imageTransferID=id;imageUploading=true;showFeedback("Sending image…")
             imageTransfer=Task {[weak self] in
@@ -155,7 +155,7 @@ actor ImageEncoder {
                     try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
                     let file=directory.appendingPathComponent("image.png");try png.write(to:file)
                     try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
-                    let result=try await Commands.run("/usr/bin/ssh",Commands.arguments(snapshot)+["--",Shell.destination(snapshot),command],timeout:45,inputFile:file) {output in
+                    let result=try await Commands.run("/usr/bin/ssh",Commands.arguments(snapshot)+["--",Shell.destination(snapshot),command],timeout:45,inputFile:file) {[weak self] output in
                         if output.split(whereSeparator:\.isNewline).contains(Substring(marker)) {
                             Task {@MainActor [weak self] in self?.imageReady(id,revision:revision,geometry:geometry,humanRevision:humanRevision,keys:keys)}
                         }
@@ -179,7 +179,7 @@ actor ImageEncoder {
         guard imageTransferID==id,imageUploading else {return};imageUploading=false
         guard active,connectionRevision==revision,self.geometry==geometry else {showFeedback("Screen changed — image paste cancelled");cancelImageTransfer();return}
         guard let keys else {showFeedback("Image clipboard ready");return}
-        guard humanActionRevision==humanRevision,lease.owner==nil,let inputView,inputView.session?.id==self.id,let window=inputView.window,window.isKeyWindow,NSApp.isActive,window.firstResponder === inputView else {showFeedback("Image ready — paste in the remote app");return}
+        guard inputActionRevision==humanRevision,lease.owner==nil,hasKeyboardFocus else {showFeedback("Image ready — paste in the remote app");return}
         humanInput(invalidatePendingPaste:false);releaseInput()
         if sendChord(keys) {showFeedback("Image paste sent")}
     }

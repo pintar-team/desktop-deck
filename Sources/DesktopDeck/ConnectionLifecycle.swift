@@ -28,7 +28,7 @@ import DeckCore
         if !s.profile.hasVNC {s.terminals.forEach{$0.detach()}}
         s.sshRequest=nil
         s.resetStream();s.cancelResolution();s.resetClipboard();s.desired=false;s.needsAction=false;s.generation += 1;s.task?.cancel();s.task=nil
-        s.releaseInput();s.worker?.stop();s.worker=nil;s.tunnel?.stop();s.tunnel=nil
+        s.worker?.stop();s.worker=nil;s.releaseInput();s.tunnel?.stop();s.tunnel=nil
         s.phase = .disconnected;s.detail="";s.lastError="";s.retryAt=nil;s.lease=InputLease()
         updateRenderingRates()
     }
@@ -137,7 +137,7 @@ import DeckCore
                 s.phase = .connected;s.detail=""
             }
             if let pending=s.pendingResolution,pending.0==frame.width,pending.1==frame.height {s.pendingResolution=nil;s.resolutionStatus="\(frame.width) × \(frame.height) · applied"}
-            if s.frame?.width != frame.width || s.frame?.height != frame.height {s.geometry += 1;s.releaseInput()}
+            if s.frame?.width != frame.width || s.frame?.height != frame.height {s.geometry += 1;s.releaseInput();s.lastPoint=(0,0)}
             let delta=frame.time.timeIntervalSince(s.lastFrameTime)
             if s.profile.quality=="auto",Date().timeIntervalSince(s.qualityChanged)>5,delta>0,delta<2 {
                 let q=s.streamPolicy.adaptedQuality(s.adaptiveQuality,frameInterval:delta)
@@ -153,7 +153,9 @@ import DeckCore
         worker.onClipboard = {text in guard current() else {return};s.receiveClipboard(text)}
         worker.onClipboardSent = {result in guard current() else {return};s.clipboardSent(result)}
         defer {worker.onConnected=nil;worker.onFrame=nil;worker.onClosed=nil;worker.onResizeResult=nil;worker.onClipboard=nil;worker.onClipboardSent=nil}
-        worker.start(host:host,port:port,password:password,sshOTP:p.sessionManager && p.usesSSH)
+        // Transfer tunnel ownership to the decoder until it finishes releasing input.
+        worker.start(host:host,port:port,password:password,sshOTP:p.sessionManager && p.usesSSH,tunnel:s.tunnel)
+        s.tunnel=nil
         let result=await waiter.wait()
         try Task.checkCancellation()
         switch result {

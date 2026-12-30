@@ -173,11 +173,18 @@ struct WorkspaceView: View {
             .onHover {inside in
                 hideTask?.cancel()
                 if !inside && chromeMode != "normal" && !pinnedChrome {
-                    hideTask=Task {try? await Task.sleep(nanoseconds:1_500_000_000);if !Task.isCancelled{withAnimation{revealChrome=false}}}
+                    hideTask=Task {
+                        repeat {
+                            try? await Task.sleep(nanoseconds:1_500_000_000)
+                            guard !Task.isCancelled else {return}
+                        } while model.keyboardMenuTracking
+                        withAnimation{revealChrome=false}
+                    }
                 }
             }
     }
     private func selectWorkspace(_ preset: WorkspacePreset) {
+        model.focused?.releaseInput()
         model.saved.selectedWorkspace=preset.id;model.updateRenderingRates();model.persist();model.requestKeyboardFocus()
     }
     private var errorBanner: some View {
