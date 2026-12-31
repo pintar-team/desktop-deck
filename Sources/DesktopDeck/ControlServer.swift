@@ -142,6 +142,7 @@ final class ControlServer: @unchecked Sendable {
         case "terminal_read":
             let t = try terminal()
             let result = try await t.read(limit: int("limit", 16000))
+            guard try terminal() === t else { throw DeckError("Terminal closed during read") }
             return ["terminal":t.id.uuidString, "generation":t.generation, "text":result.text,
                     "truncated":result.truncated, "cursor":result.cursor, "changed":int("cursor",-1) != result.cursor,
                     "status":t.status, "persistent":t.persistent, "columns":result.columns, "rows":result.rows]

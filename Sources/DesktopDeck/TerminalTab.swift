@@ -294,11 +294,15 @@ final class TerminalTiming: @unchecked Sendable {
     }
     func send(_ text: String) { view.timing.input();view.send(source:view,data:Array(text.utf8)[...]) }
     func read(limit: Int) async throws -> TerminalRead {
-        let source = view, revision = generation
-        let result = await reader.read(source, generation: revision, cursor: outputRevision, limit: limit)
-        try Task.checkCancellation()
-        guard view === source, generation == revision else { throw DeckError("Terminal session changed. Read again.") }
-        return result
+        // A reconnect may change both the generation and the emulator while
+        // a snapshot is being copied. Retry reads only, never terminal input.
+        for _ in 0..<3 {
+            try Task.checkCancellation()
+            let source = view, revision = generation
+            let result = await reader.read(source, generation: revision, cursor: outputRevision, limit: limit)
+            if view === source, generation == revision { return result }
+        }
+        throw DeckError("Terminal session changed. Read again.")
     }
     func sizeChanged(source: LocalProcessTerminalView,newCols: Int,newRows: Int) {}
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
