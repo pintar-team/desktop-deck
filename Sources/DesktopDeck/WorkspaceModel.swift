@@ -321,7 +321,11 @@ import CVNC
     func persist() {
         saved.profiles=sessions.map {s in var profile=s.profile;profile.surfaceMode=s.surfaceMode;return profile}
         saved.terminals=sessions.flatMap { s in
-            s.terminals.map {SavedTerminal(id:$0.id,profile:s.id,reconnect:$0.desired,profileSnapshot:$0.profile,tmuxSessionPossible:$0.tmuxSessionPossible)}
+            s.terminals.map { tab in
+                SavedTerminal(id: tab.id, profile: s.id, reconnect: tab.desired, profileSnapshot: tab.profile,
+                              tmuxSessionPossible: tab.tmuxSessionPossible, customTitle: tab.customTitle,
+                              selected: tab.id == s.selectedTerminal)
+            }
         }
         do { try Storage.save(saved) } catch { self.error=error.localizedDescription }
     }
@@ -339,7 +343,11 @@ import CVNC
         for record in terminalRecords {
             if let s=sessions.first(where:{$0.id==record.profile}) {
                 let tab=makeTerminal(s,id:record.id,profile:record.profileSnapshot,tmuxSessionPossible:record.tmuxSessionPossible);s.terminals.append(tab)
-                if tab.profile.hasSameTerminalConnection(as:s.profile) {s.selectedTerminal=tab.id}
+                if let title = record.customTitle { tab.rename(title) }
+                if tab.profile.hasSameTerminalConnection(as: s.profile),
+                   record.selected != false || s.selectedTerminal == nil {
+                    s.selectedTerminal = tab.id
+                }
                 if record.reconnect { tab.connect() }
             }
         }
@@ -387,7 +395,7 @@ import CVNC
     }
     func delete(_ session: DesktopSession) {
         SSHIdentity.shared.forget(session.id)
-        disconnect(session); session.terminals.forEach{$0.detach()}
+        disconnect(session); session.terminals.forEach { $0.detach(); $0.view.retire() }
         sessions.removeAll{$0.id==session.id}; observations.removeValue(forKey:session.id); for i in saved.workspaces.indices { saved.workspaces[i].profiles.removeAll{$0==session.id} }
         try? Secrets.set("",profile:session.profile); persist()
     }
@@ -401,6 +409,19 @@ import CVNC
         let output=try await Commands.ssh(s.profile,"\(Commands.serverTool(s.profile,"vncserver")) -sessionstart -securitytypes otp",timeout:30)
         guard let created=try RemoteSession.parse(output).first else { throw DeckError("No new session returned") }
         selectSession(s,display:created.display);await refreshSessions(s)
+    }
+    func selectTerminal(_ id: UUID, in session: DesktopSession) {
+        guard session === focused, session.terminals.contains(where: { $0.id == id }) else { return }
+        if session.selectedTerminal != id {
+            session.selectedTerminal = id
+            persist()
+        }
+        requestKeyboardFocus(terminal: true)
+    }
+    func cycleTerminal(by offset: Int) {
+        guard let session = focused, let index = session.terminals.firstIndex(where: { $0.id == session.selectedTerminal }) else { return }
+        let count = session.terminals.count
+        selectTerminal(session.terminals[(index + count + offset % count) % count].id, in: session)
     }
     func openTerminal(_ s: DesktopSession,present: Bool=true,focusKeyboard: Bool=true) -> TerminalTab {
         let tab=makeTerminal(s);s.terminals.append(tab);s.selectedTerminal=tab.id;tab.connect()
@@ -419,6 +440,7 @@ import CVNC
         } else {tab.detach()}
         guard let index=session.terminals.firstIndex(where:{$0.id==tab.id}) else {return}
         let hadKeyboardFocus=tab.view.ownsKeyboardFocus
+        tab.view.retire()
         session.terminalObservations.removeValue(forKey:tab.id)
         session.terminals.remove(at:index)
         if session.selectedTerminal==tab.id {

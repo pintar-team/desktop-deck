@@ -58,6 +58,8 @@ Click a preview to control it. Use the toolbar to switch between Overview, Deskt
 | --- | --- |
 | Command-Shift-G | Overview / focused connection |
 | Command-Shift-T | Desktop / terminal |
+| Command-T | New tab in Terminal mode |
+| Command-Shift-[ / Command-Shift-] | Previous / next tab in Terminal mode |
 | Command-Shift-I | Toolbar auto-hide |
 | Control-Command-F | Native full screen |
 

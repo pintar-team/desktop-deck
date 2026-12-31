@@ -32,7 +32,56 @@ final class TerminalTiming: @unchecked Sendable {
 @MainActor final class DeckTerminalView: LocalProcessTerminalView {
     var human: (()->Void)?
     var feedback: ((String)->Void)?
-    let timing=TerminalTiming()
+    var timing = TerminalTiming()
+    private var retired = false
+    private var monitor: Any?
+    static let background = NSColor(srgbRed: 0.035, green: 0.046, blue: 0.065, alpha: 1)
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        guard !retired else { return }
+        guard window != nil else {
+            if isUsingMetalRenderer { try? setUseMetal(false) }
+            return
+        }
+        // Full-frame TUI updates must not depend on reusing individual row buffers.
+        metalBufferingMode = .perFrameAggregated
+        try? setUseMetal(true) // SwiftTerm retains Core Graphics if Metal is unavailable.
+        refreshDisplay()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] event in
+            if let self, event.window === window, ownsKeyboardFocus {
+                human?()
+                if event.type == .keyDown { timing.input(eventTime: event.timestamp) }
+            }
+            return event
+        }
+    }
+
+    func retire() {
+        guard !retired else { return }
+        retired = true
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        processDelegate = nil
+        setProcessOutputHandler(nil)
+        // SwiftTerm requires the owner to keep the surface alive until all
+        // submitted GPU commands have completed. Temporary detaches skip this.
+        if !updateUiClosed() {
+            Task { @MainActor in
+                repeat {
+                    try? await Task.sleep(for: .milliseconds(50))
+                } while !self.updateUiClosed()
+            }
+        }
+    }
+
+    func refreshDisplay() {
+        requestRedraw()
+        needsDisplay = true
+    }
+
+    deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+
     override func mouseDown(with event: NSEvent) { human?(); super.mouseDown(with:event) }
     override func paste(_ sender: Any) {
         human?();timing.input();super.paste(sender)
@@ -46,7 +95,22 @@ final class TerminalTiming: @unchecked Sendable {
 @MainActor final class TerminalTab: ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
     let id: UUID
     let profile: Profile
-    @Published var title="Terminal"
+    @Published private var remoteTitle = ""
+    @Published private(set) var customTitle: String?
+    var title: String { customTitle ?? (remoteTitle.isEmpty ? "Terminal" : remoteTitle) }
+    func label(number: Int) -> String {
+        customTitle == nil && title == "Terminal" ? "Terminal \(number)" : title
+    }
+    func rename(_ name: String) {
+        let clean = Self.cleanTitle(name)
+        customTitle = clean.isEmpty ? nil : clean
+    }
+    private static func cleanTitle(_ name: String) -> String {
+        let printable = name.prefix(160).unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+        }
+        return String(String(printable).trimmingCharacters(in: .whitespaces).prefix(64))
+    }
     struct Connection: Equatable {
         let indicator: ConnectionIndicator, message: String
     }
@@ -62,7 +126,7 @@ final class TerminalTiming: @unchecked Sendable {
     var mayHaveTmuxSession: Bool {profile.terminalMode != "plain" && tmuxSessionPossible != false}
     @Published var generation=0
     var outputRevision: Int {view.timing.revision}
-    let view=DeckTerminalView(frame:NSRect(x:0,y:0,width:800,height:260))
+    @Published private(set) var view=DeckTerminalView(frame:NSRect(x:0,y:0,width:800,height:260))
     var lease=InputLease()
     var desired=false
     private var reconnect: Task<Void,Never>?
@@ -70,25 +134,46 @@ final class TerminalTiming: @unchecked Sendable {
     private var stopping=false
     private var retry=0
     private var startedAt: ContinuousClock.Instant?
-    private var eventMonitor: Any?
-    var tmuxName: String { "deck-"+id.uuidString.lowercased() }
+    private let reader = TerminalReader()
+    private var commands: TerminalCommands { TerminalCommands(id: id) }
+
     init(profile: Profile,id: UUID=UUID(),tmuxSessionPossible: Bool?=nil) {
         self.profile=profile; self.id=id; self.tmuxSessionPossible=tmuxSessionPossible
-        view.processDelegate=self; view.font=NSFont.monospacedSystemFont(ofSize:13,weight:.regular)
+        configure(view)
+    }
+    private func configure(_ view: DeckTerminalView) {
+        view.processDelegate = self
+        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.nativeBackgroundColor = DeckTerminalView.background
+        view.nativeForegroundColor = NSColor(srgbRed: 0.87, green: 0.9, blue: 0.94, alpha: 1)
+        view.minimumContrastRatio = 4.5
+        let palette = [
+            0x151b26, 0xff727d, 0x76da9c, 0xf0c675, 0x7ca9ff, 0xc499ff, 0x53d5d0, 0xdde5ef,
+            0x7d8ca1, 0xff9a9e, 0x9fe5af, 0xffda92, 0x9fc3ff, 0xd7baff, 0x8be8e2, 0xf5f8ff
+        ]
+        view.installColors(palette.map { rgb in
+            SwiftTerm.Color(red8: UInt16(rgb >> 16), green8: UInt16((rgb >> 8) & 255), blue8: UInt16(rgb & 255))
+        })
         view.human = { [weak self] in self?.lease.human() }
-        let timing=view.timing
+        let timing = view.timing
         view.setProcessOutputHandler { timing.output() }
-        eventMonitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown]) { [weak self] event in
-            if let self,event.window===view.window,let first=event.window?.firstResponder as? NSView,
-               first===view || first.isDescendant(of:view) {
-                lease.human()
-                if event.type == .keyDown {view.timing.input(eventTime:event.timestamp)}
-            }
-            return event
-        }
+    }
+
+    // Only after the old SSH process exits. tmux will repaint into a clean
+    // parser, even if the previous PTY died midway through an escape sequence.
+    private func replaceEmulator() {
+        let previous = view
+        let next = DeckTerminalView(frame: previous.frame)
+        next.feedback = previous.feedback
+        next.timing = previous.timing
+        configure(next)
+        remoteTitle = ""
+        view = next
+        previous.retire()
     }
     func connect() {
         guard !isEnding else {return}
+        lease = InputLease()
         retry = 0
         startConnectionAttempt()
     }
@@ -111,13 +196,16 @@ final class TerminalTiming: @unchecked Sendable {
             do {
                 var useTmux = false
                 if profile.terminalMode != "plain" {
-                    let output = try await Commands.ssh(profile, "command -v tmux >/dev/null 2>&1 && printf DECK_TMUX || true")
+                    let output = try await Commands.ssh(profile, TerminalCommands.probe)
                     useTmux = output.contains("DECK_TMUX")
                 }
                 guard !Task.isCancelled,desired,generation==g else { return }
                 tmuxSessionPossible = tmuxSessionPossible == true || useTmux
+                if persistent || view.terminalInputStateSnapshot()?.isAlternateBuffer == true {
+                    replaceEmulator()
+                }
                 persistent=useTmux;processActive=true;startedAt=ContinuousClock.now;view.timing.reset()
-                let command=persistent ? "exec tmux -L desktop-deck new-session -A -s \(Shell.quote(tmuxName))" : "exec \"${SHELL:-/bin/sh}\" -l"
+                let command = persistent ? commands.attach : TerminalCommands.plain
                 view.startProcess(
                     executable: "/usr/bin/ssh",
                     args: Commands.arguments(profile, interactive: true) + ["--", profile.sshHost, command],
@@ -191,17 +279,11 @@ final class TerminalTiming: @unchecked Sendable {
                 try await Task.sleep(for:.milliseconds(50))
             }
             if mayHaveTmuxSession {
-                let target=Shell.quote("="+tmuxName)
-                // Only absence of this exact target or its socket is success.
-                _=try await Commands.ssh(profile,"""
-                    message=$(LC_ALL=C tmux -L desktop-deck kill-session -t \(target) 2>&1) || {
-                        case "$message" in
-                            "can't find session: \(tmuxName)"|"can't find session: =\(tmuxName)"|"no server running on "*|"error connecting to "*" (No such file or directory)") exit 0 ;;
-                        esac
-                        printf '%s\\n' "$message" >&2
-                        exit 1
-                    }
-                    """)
+                do {
+                    _ = try await Commands.ssh(profile, commands.end)
+                } catch let error as DeckError where commands.isAlreadyEnded(error.localizedDescription) {
+                    // The shell or tmux server exited before the tab was closed.
+                }
                 tmuxSessionPossible=false
             }
             report(.offline,"Ended")
@@ -211,14 +293,22 @@ final class TerminalTiming: @unchecked Sendable {
         }
     }
     func send(_ text: String) { view.timing.input();view.send(source:view,data:Array(text.utf8)[...]) }
-    func read(limit: Int) -> String {
-        guard let snapshot=view.terminalContentSnapshot(region:.history(maximumScrollbackRows:1000)) else { return "" }
-        return String(snapshot.rows.map(\.text).joined(separator:"\n").suffix(min(max(limit,1),65536)))
+    func read(limit: Int) async throws -> TerminalRead {
+        let source = view, revision = generation
+        let result = await reader.read(source, generation: revision, cursor: outputRevision, limit: limit)
+        try Task.checkCancellation()
+        guard view === source, generation == revision else { throw DeckError("Terminal session changed. Read again.") }
+        return result
     }
     func sizeChanged(source: LocalProcessTerminalView,newCols: Int,newRows: Int) {}
-    func setTerminalTitle(source: LocalProcessTerminalView,title: String) { self.title=String(title.prefix(80)) }
+    func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+        guard source === view else { return }
+        let clean = Self.cleanTitle(title)
+        if remoteTitle != clean { remoteTitle = clean }
+    }
     func hostCurrentDirectoryUpdate(source: TerminalView,directory: String?) {}
     func processTerminated(source: TerminalView,exitCode: Int32?) {
+        guard source === view else { return }
         processActive=false
         let uptime = startedAt.map { $0.duration(to: .now) }
         startedAt = nil
@@ -239,8 +329,10 @@ final class TerminalTiming: @unchecked Sendable {
             report(exitCode==0 ? .offline:.attention, "Disconnected · reconnect opens a new shell")
         }
     }
-    func processFailedToStart(source: TerminalView,error: LocalProcessError) {processActive=false;stopping=false;startedAt=nil;reportFailure("SSH process could not start")}
-    deinit { if let eventMonitor { NSEvent.removeMonitor(eventMonitor) } }
+    func processFailedToStart(source: TerminalView,error: LocalProcessError) {
+        guard source === view else { return }
+        processActive=false;stopping=false;startedAt=nil;reportFailure("SSH process could not start")
+    }
 }
 @MainActor final class TerminalContainer: NSView {
     private(set) var terminal: DeckTerminalView?
@@ -272,7 +364,10 @@ final class TerminalTiming: @unchecked Sendable {
         terminal.setFrameOrigin(.zero)
         // SwiftTerm resizes its terminal model and PTY in setFrameSize.
         // Assigning the frame rectangle can bypass that AppKit override.
-        if bounds.width>0 && bounds.height>0,terminal.frame.size != bounds.size {terminal.setFrameSize(bounds.size)}
+        // SwiftUI can briefly propose a near-zero size during a view switch.
+        // Do not resize the remote PTY down to one row and reflow its history.
+        guard bounds.width >= 80, bounds.height >= 32 else { return }
+        if terminal.frame.size != bounds.size { terminal.setFrameSize(bounds.size) }
         focusRequest?.schedule(on:terminal)
     }
     override func setFrameSize(_ size: NSSize) {super.setFrameSize(size);fitTerminal()}
@@ -280,7 +375,7 @@ final class TerminalTiming: @unchecked Sendable {
     override func viewDidMoveToWindow() {super.viewDidMoveToWindow();fitTerminal()}
 }
 struct TerminalSurface: NSViewRepresentable {
-    let tab: TerminalTab
+    @ObservedObject var tab: TerminalTab
     var focusRequest: KeyboardFocusRequest?=nil
     func makeNSView(context: Context) -> TerminalContainer {TerminalContainer(tab.view)}
     func updateNSView(_ nsView: TerminalContainer,context: Context) {nsView.bind(tab.view);nsView.focusRequest=focusRequest;focusRequest?.schedule(on:tab.view)}

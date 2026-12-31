@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SplitLayout {
-    public static let dividerHeight=7.0, tabBarHeight=24.0
+    public static let dividerHeight=7.0, tabBarHeight=30.0
     public static func terminalHeight(preferred: Double, available: Double) -> Double {
         let space=max(0,available-dividerHeight-tabBarHeight)
         let minimum=min(120,space/2)

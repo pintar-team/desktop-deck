@@ -111,6 +111,9 @@ struct TerminalPanel: View {
     var splitAvailable: CGFloat?
     @State private var dragOrigin: CGFloat?
     @State private var closingTab: TerminalTab?
+    @State private var editingTab: TerminalTab?
+    @State private var editedName = ""
+    @State private var overflow: Edge.Set = []
     private var fittedHeight: CGFloat? {
         guard let splitAvailable else {return nil}
         return CGFloat(SplitLayout.terminalHeight(preferred:session.terminalHeight,available:splitAvailable))
@@ -123,17 +126,11 @@ struct TerminalPanel: View {
                 let origin=dragOrigin ?? SplitLayout.terminalHeight(preferred:session.terminalHeight,available:splitAvailable)
                 dragOrigin=origin;session.terminalHeight=SplitLayout.terminalHeight(preferred:origin-v.translation.height,available:splitAvailable)
             }.onEnded{_ in dragOrigin=nil})}
-            HStack(spacing:4) {
-                ScrollView(.horizontal,showsIndicators:false){HStack(spacing:2){ForEach(session.terminals){tab in
-                    TerminalTabButton(tab:tab,selected:session.selectedTerminal==tab.id,tint:session.tint,previousEndpoint:!tab.profile.hasSameTerminalConnection(as:session.profile),select:{
-                        session.selectedTerminal=tab.id;model.requestKeyboardFocus(terminal:true)
-                    },close:{requestClose(tab)})
-                }}}
-                Button{_=model.openTerminal(session)}label:{Image(systemName:"plus")}.help("New terminal tab")
-                if let tab=selected {TerminalActions(tab:tab,end:{requestClose(tab)})}
-            }.buttonStyle(.borderless).controlSize(.mini).padding(.horizontal,5).frame(height:SplitLayout.tabBarHeight).background(DeckTheme.panel)
+            tabBar
             Group {if let tab=selected {
                 TerminalSurface(tab:tab,focusRequest:model.keyboardFocus(for:session.id,terminal:tab.id))
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color(nsColor: DeckTerminalView.background))
                     .overlay { TerminalRecovery(tab: tab, model: model) }
             }
             else {
@@ -142,7 +139,18 @@ struct TerminalPanel: View {
                     Button("Connect"){_=model.openTerminal(session)}.controlSize(.small)
                 }
             }}.frame(maxWidth:.infinity,maxHeight:.infinity).frame(height:fittedHeight)
-        }.alert("Close terminal tab?",isPresented:Binding(get:{closingTab != nil},set:{if !$0 {closingTab=nil}}),presenting:closingTab) { tab in
+        }
+        .alert("Rename terminal", isPresented: Binding(get: { editingTab != nil }, set: { if !$0 { editingTab = nil } }),
+               presenting: editingTab) { tab in
+            TextField("Automatic title", text: $editedName)
+            Button("Save") {
+                tab.rename(editedName)
+                model.persist()
+                if session.selectedTerminal == tab.id { model.requestKeyboardFocus(terminal: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Close terminal tab?",isPresented:Binding(get:{closingTab != nil},set:{if !$0 {closingTab=nil}}),presenting:closingTab) { tab in
             Button("End and Close",role:.destructive) {close(tab,endSession:true)}
             if tab.mayHaveTmuxSession {Button("Close Tab Only") {close(tab,endSession:false)}}
             Button("Cancel",role:.cancel) {}
@@ -152,44 +160,156 @@ struct TerminalPanel: View {
                  : "Closing the tab ends its SSH shell.")
         }
     }
+    private var tabBar: some View {
+        HStack(spacing: 2) {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(Array(session.terminals.enumerated()), id: \.element.id) { index, tab in
+                            TerminalTabButton(tab: tab, number: index + 1, selected: session.selectedTerminal == tab.id,
+                                              tint: session.tint, previousEndpoint: !tab.profile.hasSameTerminalConnection(as: session.profile),
+                                              select: { select(tab) }, close: { requestClose(tab) })
+                                .id(tab.id)
+                                .contextMenu { tabActions(tab) }
+                        }
+                    }
+                }
+                .onScrollGeometryChange(for: Edge.Set.self) { geometry in
+                    var edges: Edge.Set = []
+                    if geometry.visibleRect.minX > 1 { edges.insert(.leading) }
+                    if geometry.visibleRect.maxX + 1 < geometry.contentSize.width { edges.insert(.trailing) }
+                    return edges
+                } action: { _, edges in overflow = edges }
+                .overlay {
+                    HStack(spacing: 0) {
+                        if overflow.contains(.leading) { tabFade(.leading) }
+                        Spacer(minLength: 0)
+                        if overflow.contains(.trailing) { tabFade(.trailing) }
+                    }.allowsHitTesting(false)
+                }
+                .onChange(of: session.selectedTerminal, initial: true) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
+            }
+            Rectangle().fill(overflow.isEmpty ? Color.clear : DeckTheme.border).frame(width: 1, height: 16)
+            if session.terminals.count > 1 {
+                Menu {
+                    ForEach(Array(session.terminals.enumerated()), id: \.element.id) { index, tab in
+                        TabChoice(tab: tab, number: index + 1, selected: session.selectedTerminal == tab.id) { select(tab) }
+                    }
+                } label: { actionIcon("chevron.down") }
+                .help("All terminal tabs")
+            }
+            Button { _ = model.openTerminal(session) } label: { actionIcon("plus") }
+                .help("New terminal tab")
+            if let tab = selected {
+                Menu { tabActions(tab) } label: { actionIcon("ellipsis") }
+                    .disabled(tab.isEnding).help("Terminal actions")
+            }
+        }
+        .buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .foregroundStyle(session.tint).padding(.trailing, 4)
+        .frame(height: SplitLayout.tabBarHeight).background(DeckTheme.panel)
+        .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.border).frame(height: 1).allowsHitTesting(false) }
+    }
+    private func tabFade(_ edge: UnitPoint) -> some View {
+        LinearGradient(colors: [DeckTheme.panel, DeckTheme.panel.opacity(0)],
+                       startPoint: edge, endPoint: edge == .leading ? .trailing : .leading).frame(width: 22)
+    }
+    private func actionIcon(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 12, weight: .medium))
+            .frame(width: 26, height: 26).contentShape(Rectangle())
+    }
+    @ViewBuilder private func tabActions(_ tab: TerminalTab) -> some View {
+        Text(tab.status)
+        Divider()
+        Button("Rename…") { editedName = tab.customTitle ?? ""; editingTab = tab }
+        Button("Refresh display") { tab.view.refreshDisplay() }
+        Divider()
+        Button("Reconnect") { tab.connect() }
+        Button("Detach") { tab.detach() }.disabled(!tab.desired)
+        Button("Close tab…", role: .destructive) { requestClose(tab) }
+    }
+    private func select(_ tab: TerminalTab) {
+        model.selectTerminal(tab.id, in: session)
+    }
     private var selected: TerminalTab? {session.selectedTab}
     private func requestClose(_ tab: TerminalTab) {
+        guard !tab.isEnding else { return }
         if tab.desired || tab.mayHaveTmuxSession {closingTab=tab}
         else {close(tab,endSession:false)}
     }
     private func close(_ tab: TerminalTab,endSession: Bool) {
         Task {
-            do {try await model.closeTerminal(tab,in:session,endSession:endSession)}
+            let wasSelected = session.selectedTerminal == tab.id
+            do {
+                try await model.closeTerminal(tab, in: session, endSession: endSession)
+                if wasSelected, session === model.focused, model.viewMode == .terminal,
+                   let next = session.selectedTab, NSApp.keyWindow === model.viewerWindow,
+                   !(NSApp.keyWindow?.firstResponder is NSTextView), !next.view.ownsKeyboardFocus {
+                    model.requestKeyboardFocus(terminal: true)
+                }
+            }
             catch {session.showFeedback("Couldn’t close terminal")}
         }
     }
 }
-struct TerminalTabButton: View {
+private struct TabChoice: View {
     @ObservedObject var tab: TerminalTab
+    let number: Int, selected: Bool
+    let select: () -> Void
+    var body: some View {
+        Button(action: select) {
+            if selected { Label(tab.label(number: number), systemImage: "checkmark") }
+            else { Text(tab.label(number: number)) }
+        }
+    }
+}
+
+private struct TerminalTabButton: View {
+    @ObservedObject var tab: TerminalTab
+    let number: Int
     let selected: Bool
     let tint: Color
-    var previousEndpoint=false
-    let select: ()->Void
-    let close: ()->Void
-    @State private var hovering=false
+    let previousEndpoint: Bool
+    let select: () -> Void
+    let close: () -> Void
+    @State private var hovering = false
+    @State private var hoveringClose = false
+
     var body: some View {
-        HStack(spacing:3) {
-            Button(action:select){
-                HStack(spacing:4){
-                    ConnectionMark(state:tab.connection.indicator,tint:tint)
-                    Text(tab.title).font(.system(size:11,weight:selected ? .semibold:.regular)).lineLimit(1)
-                    if previousEndpoint {Text((tab.profile.sshUser.isEmpty ? "":tab.profile.sshUser+"@")+tab.profile.sshHost).font(.system(size:10)).foregroundStyle(.secondary).lineLimit(1)}
-                }.padding(.leading,5).frame(height:22).foregroundStyle(selected ? tint:.primary)
-            }.help(tab.status)
-            Button(action:close) {
-                Image(systemName:"xmark").font(.system(size:8,weight:.semibold))
-                    .frame(width:16,height:18).contentShape(Rectangle())
-                    .foregroundStyle(selected ? tint:Color.secondary)
-                    .opacity(selected || hovering ? 1:0.65)
-            }.disabled(tab.isEnding).help("Close terminal tab").accessibilityLabel("Close \(tab.title) tab")
-        }.buttonStyle(.plain)
-            .overlay(alignment:.bottom){Rectangle().fill(selected ? tint:.clear).frame(height:1).allowsHitTesting(false)}
-            .onHover{hovering=$0}
+        let label = tab.label(number: number)
+        HStack(spacing: 0) {
+            Button(action: select) {
+                HStack(spacing: 6) {
+                    ConnectionMark(state: tab.connection.indicator, tint: tint)
+                    Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 170)
+                    if previousEndpoint {
+                        Text((tab.profile.sshUser.isEmpty ? "" : tab.profile.sshUser + "@") + tab.profile.sshHost)
+                            .font(.system(size: 10)).foregroundStyle(.orange).lineLimit(1)
+                    }
+                }
+                .padding(.leading, 10).padding(.trailing, 3)
+                .frame(height: SplitLayout.tabBarHeight).contentShape(Rectangle())
+                .foregroundStyle(selected ? tint : Color.white.opacity(hovering ? 1 : 0.78))
+            }
+            .help("\(label) · \(tab.status)")
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                    .frame(width: 17, height: 17)
+                    .background(.white.opacity(hoveringClose ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 4))
+                    .foregroundStyle(selected ? tint : Color.white.opacity(hovering ? 0.85 : 0.48))
+                    .frame(width: 24, height: 26).contentShape(Rectangle())
+            }
+            .disabled(tab.isEnding).help("Close terminal tab").accessibilityLabel("Close \(label)")
+            .onHover { hoveringClose = $0 }
+        }
+        .padding(.trailing, 2)
+        .background(selected ? tint.opacity(0.13) : Color.white.opacity(hovering ? 0.06 : 0))
+        .overlay(alignment: .trailing) { Rectangle().fill(DeckTheme.border).frame(width: 1, height: 16).allowsHitTesting(false) }
+        .overlay(alignment: .bottom) { Rectangle().fill(selected ? tint : .clear).frame(height: 2).allowsHitTesting(false) }
+        .onHover { hovering = $0 }
     }
 }
 private struct TerminalRecovery: View {
@@ -205,18 +325,6 @@ private struct TerminalRecovery: View {
                 }.controlSize(.small)
             }.padding(12).frame(maxWidth: 420).background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 8))
         }
-    }
-}
-struct TerminalActions: View {
-    @ObservedObject var tab: TerminalTab
-    let end: ()->Void
-    var body: some View {
-        Menu {
-            Text(tab.status);Divider()
-            Button("Reconnect"){tab.detach();tab.connect()}
-            Button("Detach"){tab.detach()}
-            Button("End terminal",role:.destructive,action:end)
-        } label:{Image(systemName:"ellipsis")}.disabled(tab.isEnding).help(tab.status)
     }
 }
 extension View {

@@ -69,7 +69,7 @@ final class ControlServer: @unchecked Sendable {
         switch tool {
         case "profiles_manage":return try manageProfiles(a)
         case "workspace_transfer":return try transferConfiguration(a)
-        case "connections_list": return ["version":"0.3.19","keyboardFocus":keyboardFocusRequest?.status ?? "idle","window":WindowLayout.info(NSApp.mainWindow),"profiles":sessions.map { s in
+        case "connections_list": return ["version":"0.3.20","keyboardFocus":keyboardFocusRequest?.status ?? "idle","window":WindowLayout.info(NSApp.mainWindow),"profiles":sessions.map { s in
             ["id":s.id.uuidString,"name":s.profile.name,"state":s.state,"detail":s.detail,"generation":s.connectionRevision,"geometry":s.geometry,"width":s.frame?.width ?? 0,"height":s.frame?.height ?? 0,"ssh":s.profile.usesSSH,"vnc":s.profile.hasVNC,"sessionManager":s.profile.sessionManager,"quality":s.profile.quality,"rendering":s.renderingInfo,"view":s.surfaceMode,"viewState":s.viewState,"resolutionStatus":s.resolutionStatus,"attempt":s.attemptNumber,"maxAttempts":ConnectionLimits.attempts,"retryIn":s.retryCountdown,"lastError":s.lastError,"hostMetrics":s.hostMetrics?.rpc ?? [:],"metricsError":s.hostMetricsError,"activity":s.activity.map{["perSecond":$0.perSecond,"unit":$0.unit,"segments":$0.segments] as [String:Any]} ?? [:]] as [String:Any]
         }]
         case "connection_control":
@@ -140,9 +140,11 @@ final class ControlServer: @unchecked Sendable {
             let s=try session(); guard s.profile.usesSSH else { throw DeckError("SSH not configured") }
             return terminalInfo(openTerminal(s,focusKeyboard:false))
         case "terminal_read":
-            let t=try terminal(); let full=t.read(limit:65536),limit=min(65536,max(1,int("limit",16000)))
-            let text=String(full.suffix(limit))
-            return ["terminal":t.id.uuidString,"generation":t.generation,"text":text,"truncated":full.count>limit,"cursor":t.outputRevision,"changed":int("cursor",-1) != t.outputRevision,"status":t.status,"persistent":t.persistent,"columns":t.view.terminalDimensions.cols,"rows":t.view.terminalDimensions.rows]
+            let t = try terminal()
+            let result = try await t.read(limit: int("limit", 16000))
+            return ["terminal":t.id.uuidString, "generation":t.generation, "text":result.text,
+                    "truncated":result.truncated, "cursor":result.cursor, "changed":int("cursor",-1) != result.cursor,
+                    "status":t.status, "persistent":t.persistent, "columns":result.columns, "rows":result.rows]
         case "terminal_input":
             let t=try terminal(); try t.lease.acquire(client)
             try t.lease.validate(client,generation:t.generation,expectedGeneration:int("generation",-1),geometry:0,expectedGeometry:0,connected:t.isOnline)
@@ -153,7 +155,7 @@ final class ControlServer: @unchecked Sendable {
             let t=try terminal(), action=string("action")
             guard !t.isEnding else {throw DeckError("Terminal is already closing")}
             switch action {
-            case "reconnect": t.detach(); t.connect()
+            case "reconnect": t.connect()
             case "detach": t.detach()
             case "end", "close":
                 guard let owner=sessions.first(where:{$0.terminals.contains(where:{$0.id==t.id})}) else {throw DeckError("Unknown terminal ID")}

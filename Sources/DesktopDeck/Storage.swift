@@ -14,6 +14,8 @@ struct SavedTerminal: Codable {
     let reconnect: Bool
     var profileSnapshot: Profile?
     var tmuxSessionPossible: Bool?
+    var customTitle: String?
+    var selected: Bool?
 }
 enum Storage {
     static var stateURL: URL { LocalRPC.directory.appendingPathComponent("workspace.json") }

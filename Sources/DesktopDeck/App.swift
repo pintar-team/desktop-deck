@@ -18,6 +18,22 @@ import DeckCore
                 Button("Import configuration…"){model.importConfigurationFile()}
                 Button("Export configuration…"){model.exportConfiguration()}
             }
+            CommandMenu("Terminal") {
+                if model.viewMode == .terminal, let session = model.focused {
+                    Button("New Tab") { _ = model.openTerminal(session) }
+                        .keyboardShortcut("t", modifiers: .command)
+                    Divider()
+                    Button("Previous Tab") { model.cycleTerminal(by: -1) }
+                        .keyboardShortcut("[", modifiers: [.command, .shift])
+                        .disabled(session.terminals.count < 2)
+                    Button("Next Tab") { model.cycleTerminal(by: 1) }
+                        .keyboardShortcut("]", modifiers: [.command, .shift])
+                        .disabled(session.terminals.count < 2)
+                } else {
+                    Button("Show Terminal") { model.setViewMode(.terminal, focusKeyboard: true) }
+                        .disabled(model.focused?.profile.usesSSH != true)
+                }
+            }
             CommandMenu("Connection") {
                 Button("Connect all in workspace") { model.visible.forEach(model.connectIfNeeded) }
                 Button("Disconnect workspace") { model.visible.forEach{model.disconnect($0)} }
