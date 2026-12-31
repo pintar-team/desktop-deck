@@ -12,10 +12,8 @@ struct CompactGrid: View {
             let cellW=max(1,geometry.size.width/CGFloat(grid.columns))
             let cellH=mode>0 ? cellW/1.6 : max(1,geometry.size.height/CGFloat(grid.rows))
             if mode>0 {
-                ScrollView {
-                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(minimum:0),spacing:0),count:grid.columns),spacing:0) {
-                        ForEach(items) { s in DesktopTile(session:s,model:model).frame(height:cellH) }
-                    }
+                ContinuousGrid(columns: grid.columns) {
+                    ForEach(items) { s in DesktopTile(session: s, model: model).frame(height: cellH) }
                 }
             } else {
                 VStack(spacing:0) {
@@ -31,5 +29,21 @@ struct CompactGrid: View {
                 }
             }
         }.background(DeckTheme.background).animation(reduceMotion ? nil:.smooth(duration:0.18),value:model.workspace.profiles)
+    }
+}
+
+/// Keep scrolling desktop and terminal walls pixel-adjacent, including
+/// the last row. Cell content may be lazy and still fills the entire hit area.
+struct ContinuousGrid<Cells: View>: View {
+    let columns: Int
+    @ViewBuilder let cells: () -> Cells
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 0),
+                                     count: columns), spacing: 0) {
+                cells()
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 }

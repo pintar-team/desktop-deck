@@ -20,3 +20,25 @@ public struct GridLayout {
         }
     }
 }
+
+/// Auto uses the available space until another row would make the output
+/// unreadable. Fit All (-1) and explicit column counts override that limit.
+public struct TerminalGridLayout {
+    public let columns: Int
+    public let height: Double
+
+    public init(count: Int, width: Double, height: Double, preference: Int = 0) {
+        let count = max(1, count), width = max(1, width), height = max(1, height)
+        let fit = GridLayout(count: count, width: width, height: height)
+        let automatic = min(fit.columns, max(1, Int(width / 252)))
+        switch preference {
+        case -1: columns = fit.columns
+        case 2...5: columns = min(count, preference)
+        default: columns = automatic
+        }
+        let rows = (count + columns - 1) / columns
+        let available = height / Double(rows)
+        let minimum = min(180, width / Double(columns) / 1.65 + 24)
+        self.height = preference == -1 ? available : max(available, minimum)
+    }
+}

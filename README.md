@@ -54,12 +54,17 @@ Only pending connections that share the selected identity retry. Background conn
 
 Click a preview to control it. Use the toolbar to switch between Overview, Desktop, Terminal and Split. The sidebar and filmstrip are independent toggles. Workspace tabs appear when more than one workspace exists.
 
+The two buttons at the left of the filmstrip open **Connections** and **Terminals**. Click a connection to return to its last view. Click its terminal count to see its shells together and use the **New terminal** tile to open another one.
+
 | Shortcut | Action |
 | --- | --- |
 | Command-Shift-G | Overview / focused connection |
 | Command-Shift-T | Desktop / terminal |
-| Command-T | New tab in Terminal mode |
-| Command-Shift-[ / Command-Shift-] | Previous / next tab in Terminal mode |
+| Command-Option-G | Connection terminal grid / selected terminal |
+| Command-Option-Shift-G | All open terminals in this workspace |
+| Command-Option-Left / Right | Previous / next connection |
+| Command-T | New terminal in Terminal mode |
+| Command-Shift-[ / Command-Shift-] | Previous / next terminal |
 | Command-Shift-I | Toolbar auto-hide |
 | Control-Command-F | Native full screen |
 

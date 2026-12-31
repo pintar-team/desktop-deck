@@ -14,7 +14,7 @@ import DeckCore
         } ?? false
         let mode = viewMode
         let selectedID = mode == .overview ? nil : focused?.id
-        let overview = mode == .overview
+        let overview = mode == .overview && !showsAllTerminals
         let allVisible = overview && (workspace.gridMode ?? 0) == 0
         let tiles = Set(visibleTiles.values)
         let previews = Set(visible.filter {

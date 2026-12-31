@@ -23,16 +23,22 @@ struct DesktopTile: View {
     @ObservedObject var session: DesktopSession
     @ObservedObject var model: WorkspaceModel
     var gridReorder = true
+    @State private var hovering=false
     @State private var dropTarget=false
     @State private var visibilityID = UUID()
+    @State private var previewVisible = false
     var body: some View {
         GeometryReader { geo in
+            let shortcuts = session.profile.usesSSH && geo.size.width >= 106 && geo.size.height >= 62
+            let showDesktop = session.profile.hasVNC && (hovering || session.previewsTerminal) && geo.size.width >= 150
             ZStack(alignment:.topLeading) {
                 Button(action:open) {
                     ZStack {
                         Color.black
                         if !session.previewsTerminal {RemoteSurface(session:session,interactive:false).allowsHitTesting(false)}
-                        else {TerminalPreview(session:session).allowsHitTesting(false)}
+                        else if previewVisible || (gridReorder && (model.workspace.gridMode ?? 0) == 0) {
+                            TerminalPreview(tab: session.selectedTab, tint: session.tint).allowsHitTesting(false)
+                        }
                         if session.previewIndicator != .online {Color.black.opacity(0.32).allowsHitTesting(false)}
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Open \(session.profile.name)")
@@ -48,10 +54,17 @@ struct DesktopTile: View {
                     }.padding(.top,geo.size.height<92 ? 16:0).frame(minWidth:0,maxWidth:.infinity,minHeight:0,maxHeight:.infinity)
                 }
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
-                .overlay {TileChrome(session:session,emphasized:model.focused?.id==session.id || dropTarget,gridReorder:gridReorder,open:open)}
+                .overlay {TileChrome(session:session,emphasized:model.focused?.id==session.id || dropTarget,gridReorder:gridReorder,open:open, controlsWidth: shortcuts ? (showDesktop ? 68 : 43) : 0)}
+                .overlay {
+                    if shortcuts {
+                        ConnectionShortcuts(session: session, model: model, showDesktop: showDesktop)
+                    }
+                }
+                .onHover { hovering = $0 }
                 .dropDestination(for:String.self) {items,location in guard gridReorder,let value=items.first,let source=UUID(uuidString:value) else {return false};return model.moveInWorkspace(source,relativeTo:session.id,after:location.x>geo.size.width/2)} isTargeted:{dropTarget=gridReorder && $0}
-                .contextMenu {ConnectionActions(session:session,model:model);Divider();Button("New terminal tab"){_=model.openTerminal(session)}.disabled(!session.profile.usesSSH);Button("Edit connection"){model.editProfile(session)};Button("Duplicate connection"){model.duplicateProfile(session)};ConnectionOrderMenu(session:session,model:model);ProfileColorMenu(session:session,model:model)}
+                .contextMenu {ConnectionActions(session:session,model:model);Divider();Button("Show terminals"){model.showTerminalGrid(session)}.disabled(!session.profile.usesSSH);Button("New terminal"){_=model.openTerminal(session)}.disabled(!session.profile.usesSSH);Button("Edit connection"){model.editProfile(session)};Button("Duplicate connection"){model.duplicateProfile(session)};ConnectionOrderMenu(session:session,model:model);ProfileColorMenu(session:session,model:model)}
                 .onScrollVisibilityChange(threshold: 0.01) { visible in
+                    previewVisible = visible
                     model.preview(visibilityID, shows: visible ? session.id : nil)
                 }
                 .onDisappear { model.preview(visibilityID, shows: nil) }
@@ -112,7 +125,6 @@ struct TerminalPanel: View {
     @State private var closingTab: TerminalTab?
     @State private var editingTab: TerminalTab?
     @State private var editedName = ""
-    @State private var overflow: Edge.Set = []
     private var fittedHeight: CGFloat? {
         guard let splitAvailable else {return nil}
         return CGFloat(SplitLayout.terminalHeight(preferred:session.terminalHeight,available:splitAvailable))
@@ -125,22 +137,20 @@ struct TerminalPanel: View {
                 let origin=dragOrigin ?? SplitLayout.terminalHeight(preferred:session.terminalHeight,available:splitAvailable)
                 dragOrigin=origin;session.terminalHeight=SplitLayout.terminalHeight(preferred:origin-v.translation.height,available:splitAvailable)
             }.onEnded{_ in dragOrigin=nil})}
-            tabBar.zIndex(1)
-            Group {if let tab=selected {
-                TerminalSurface(tab:tab,focusRequest:model.keyboardFocus(for:session.id,terminal:tab.id))
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    // A shape-style background extends into the native title bar by
-                    // default. In full screen that covers the entire tab strip.
-                    .background(Color(nsColor: DeckTerminalView.background), ignoresSafeAreaEdges: [])
-                    .clipped()
-                    .overlay { TerminalRecovery(tab: tab, model: model) }
-            }
-            else {
-                VStack(spacing:10) {
-                    Image(systemName:"terminal").font(.system(size:28,weight:.light)).foregroundStyle(session.tint.opacity(0.6))
-                    Button("Connect"){_=model.openTerminal(session)}.controlSize(.small)
+            navigator.zIndex(1)
+            Group {
+                if model.showsTerminalGrid || selected == nil {
+                    TerminalGrid(model: model, connection: session) { _, tab in tabActions(tab) }
+                        .id(session.id)
+                } else if let tab = selected {
+                    TerminalSurface(tab: tab, focusRequest: model.keyboardFocus(for: session.id, terminal: tab.id))
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        // Keep the terminal background below the navigator even in full screen.
+                        .background(Color(nsColor: DeckTerminalView.background), ignoresSafeAreaEdges: [])
+                        .clipped()
+                        .overlay { TerminalRecovery(tab: tab, model: model) }
                 }
-            }}.frame(maxWidth:.infinity,maxHeight:.infinity).frame(height:fittedHeight)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity).frame(height:fittedHeight)
         }
         .alert("Rename terminal", isPresented: Binding(get: { editingTab != nil }, set: { if !$0 { editingTab = nil } }),
                presenting: editingTab) { tab in
@@ -152,7 +162,7 @@ struct TerminalPanel: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .alert("Close terminal tab?",isPresented:Binding(get:{closingTab != nil},set:{if !$0 {closingTab=nil}}),presenting:closingTab) { tab in
+        .alert("Close terminal?",isPresented:Binding(get:{closingTab != nil},set:{if !$0 {closingTab=nil}}),presenting:closingTab) { tab in
             if tab.serverTarget == nil {
                 Button("End and Close",role:.destructive) {close(tab,endSession:true)}
             }
@@ -164,51 +174,50 @@ struct TerminalPanel: View {
                  : "Closing the tab ends its SSH shell.")
         }
     }
-    private var tabBar: some View {
-        HStack(spacing: 2) {
-            ScrollViewReader { reader in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(session.terminals.enumerated()), id: \.element.id) { index, tab in
-                            TerminalTabButton(tab: tab, number: index + 1, selected: session.selectedTerminal == tab.id,
-                                              tint: session.tint, previousEndpoint: !tab.profile.hasSameTerminalConnection(as: session.profile),
-                                              select: { select(tab) }, close: { requestClose(tab) })
-                                .id(tab.id)
-                                .contextMenu { tabActions(tab) }
-                        }
-                    }
+    private var navigator: some View {
+        let grid = model.showsTerminalGrid || selected == nil
+        let count = session.terminals.count
+        return HStack(spacing: 2) {
+            Button { model.toggleTerminalGrid() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.grid.2x2")
+                    Text("\(count)").monospacedDigit()
                 }
-                .onScrollGeometryChange(for: Edge.Set.self) { geometry in
-                    var edges: Edge.Set = []
-                    if geometry.visibleRect.minX > 1 { edges.insert(.leading) }
-                    if geometry.visibleRect.maxX + 1 < geometry.contentSize.width { edges.insert(.trailing) }
-                    return edges
-                } action: { _, edges in overflow = edges }
-                .overlay {
-                    HStack(spacing: 0) {
-                        if overflow.contains(.leading) { tabFade(.leading) }
-                        Spacer(minLength: 0)
-                        if overflow.contains(.trailing) { tabFade(.trailing) }
-                    }.allowsHitTesting(false)
-                }
-                .onChange(of: session.selectedTerminal, initial: true) { _, id in
-                    if let id { reader.scrollTo(id) }
-                }
+                .font(.system(size: 11, weight: .semibold)).padding(.horizontal, 7).frame(height: 22)
+                .background(session.tint.opacity(grid ? 0.21 : 0.07), in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(Rectangle())
             }
-            Rectangle().fill(overflow.isEmpty ? Color.clear : DeckTheme.border).frame(width: 1, height: 16)
-            if session.terminals.count > 1 {
-                Menu {
-                    ForEach(Array(session.terminals.enumerated()), id: \.element.id) { index, tab in
-                        TabChoice(tab: tab, number: index + 1, selected: session.selectedTerminal == tab.id) { select(tab) }
-                    }
-                } label: { actionIcon("chevron.down") }
-                .help("All terminal tabs")
+            .help(grid ? "Return to selected terminal · ⌥⌘G" : "Show connection terminals · ⌥⌘G")
+            .accessibilityLabel("Connection terminals")
+            if grid {
+                Text(quickControls == nil ? "Terminals" : session.profile.name).fontWeight(.semibold).lineLimit(1).padding(.leading, 5)
+                if session.profile.hasVNC, quickControls == nil {
+                    Button { model.setViewMode(.desktop, focusKeyboard: true) } label: { actionIcon("display") }
+                        .help("Show desktop")
+                }
+                Spacer(minLength: 0)
+                TerminalColumns()
+            } else if let tab = selected {
+                let index = session.terminals.firstIndex(where: { $0 === tab }) ?? 0
+                if count > 1 {
+                    Button { model.cycleTerminal(by: -1) } label: { actionIcon("chevron.left") }
+                        .help("Previous terminal · ⇧⌘[")
+                    Button { model.cycleTerminal(by: 1) } label: { actionIcon("chevron.right") }
+                        .help("Next terminal · ⇧⌘]")
+                }
+                TerminalTitle(tab: tab, number: index + 1, session: session, select: select)
+                    .contextMenu { tabActions(tab) }
+                Button { requestClose(tab) } label: { actionIcon("xmark") }
+                    .disabled(tab.isEnding).help("Close terminal")
+                Spacer(minLength: 0)
+            } else {
+                Spacer(minLength: 0)
             }
             Button { model.terminalBrowser = session } label: { actionIcon("server.rack") }
                 .help("Server Terminals").accessibilityLabel("Server Terminals")
             Button { _ = model.openTerminal(session) } label: { actionIcon("plus") }
-                .help("New terminal tab")
-            if let tab = selected {
+                .help("New terminal · ⌘T").accessibilityLabel("New terminal")
+            if let tab = selected, !grid {
                 Menu { tabActions(tab) } label: { actionIcon("ellipsis") }
                     .disabled(tab.isEnding).help("Terminal actions")
             }
@@ -218,13 +227,9 @@ struct TerminalPanel: View {
             }
         }
         .buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden)
-        .foregroundStyle(session.tint).padding(.trailing, 4)
+        .foregroundStyle(session.tint).padding(.horizontal, 4)
         .frame(height: SplitLayout.tabBarHeight).background(DeckTheme.panel, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.border).frame(height: 1).allowsHitTesting(false) }
-    }
-    private func tabFade(_ edge: UnitPoint) -> some View {
-        LinearGradient(colors: [DeckTheme.panel, DeckTheme.panel.opacity(0)],
-                       startPoint: edge, endPoint: edge == .leading ? .trailing : .leading).frame(width: 22)
     }
     private func actionIcon(_ name: String) -> some View {
         Image(systemName: name).font(.system(size: 12, weight: .medium))
@@ -234,14 +239,14 @@ struct TerminalPanel: View {
         Text(tab.status)
         Divider()
         Button("Rename…") { editedName = tab.customTitle ?? ""; editingTab = tab }
-        if selected === tab, tab.persistent, tab.isOnline {
+        if selected === tab, !model.showsTerminalGrid, tab.persistent, tab.isOnline {
             Button("Fit Terminal to Window") { tab.view.fitSharedTerminal() }
         }
         Button("Refresh display") { tab.view.refreshDisplay() }
         Divider()
         Button("Reconnect") { tab.connect() }
         Button("Detach") { tab.detach() }.disabled(!tab.desired)
-        Button("Close tab…", role: .destructive) { requestClose(tab) }
+        Button("Close terminal…", role: .destructive) { requestClose(tab) }
     }
     private func select(_ tab: TerminalTab) {
         model.selectTerminal(tab.id, in: session)
@@ -257,7 +262,7 @@ struct TerminalPanel: View {
             let wasSelected = session.selectedTerminal == tab.id
             do {
                 try await model.closeTerminal(tab, in: session, endSession: endSession)
-                if wasSelected, session === model.focused, model.viewMode == .terminal,
+                if wasSelected, session === model.focused, model.viewMode == .terminal, !model.showsTerminalGrid,
                    let next = session.selectedTab, NSApp.keyWindow === model.viewerWindow,
                    !(NSApp.keyWindow?.firstResponder is NSTextView), !next.view.ownsKeyboardFocus {
                     model.requestKeyboardFocus(terminal: true)
@@ -279,50 +284,32 @@ private struct TabChoice: View {
     }
 }
 
-private struct TerminalTabButton: View {
+private struct TerminalTitle: View {
     @ObservedObject var tab: TerminalTab
     let number: Int
-    let selected: Bool
-    let tint: Color
-    let previousEndpoint: Bool
-    let select: () -> Void
-    let close: () -> Void
-    @State private var hovering = false
-    @State private var hoveringClose = false
-
+    let session: DesktopSession
+    let select: (TerminalTab) -> Void
     var body: some View {
-        let label = tab.label(number: number)
-        HStack(spacing: 0) {
-            Button(action: select) {
-                HStack(spacing: 6) {
-                    ConnectionMark(state: tab.connection.indicator, tint: tint)
-                    Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                        .frame(maxWidth: 170)
-                    if previousEndpoint {
-                        Text((tab.profile.sshUser.isEmpty ? "" : tab.profile.sshUser + "@") + tab.profile.sshHost)
-                            .font(.system(size: 10)).foregroundStyle(.orange).lineLimit(1)
-                    }
+        let count = session.terminals.count
+        HStack(spacing: 5) {
+            ConnectionMark(state: tab.connection.indicator, tint: session.tint)
+            Menu {
+                ForEach(Array(session.terminals.enumerated()), id: \.element.id) { index, item in
+                    TabChoice(tab: item, number: index + 1, selected: tab === item) { select(item) }
                 }
-                .padding(.leading, 10).padding(.trailing, 3)
-                .frame(height: SplitLayout.tabBarHeight).contentShape(Rectangle())
-                .foregroundStyle(selected ? tint : Color.white.opacity(hovering ? 1 : 0.78))
+            } label: {
+                Text(tab.label(number: number)).lineLimit(1).truncationMode(.middle)
             }
-            .help("\(label) · \(tab.status)")
-            Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
-                    .frame(width: 17, height: 17)
-                    .background(.white.opacity(hoveringClose ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 4))
-                    .foregroundStyle(selected ? tint : Color.white.opacity(hovering ? 0.85 : 0.48))
-                    .frame(width: 24, height: 26).contentShape(Rectangle())
+            .menuIndicator(.visible).fixedSize(horizontal: false, vertical: true).help("Choose terminal")
+            if !tab.profile.hasSameTerminalConnection(as: session.profile) {
+                Text((tab.profile.sshUser.isEmpty ? "" : tab.profile.sshUser + "@") + tab.profile.sshHost)
+                    .foregroundStyle(.orange).lineLimit(1).truncationMode(.middle)
             }
-            .disabled(tab.isEnding).help("Close terminal tab").accessibilityLabel("Close \(label)")
-            .onHover { hoveringClose = $0 }
-        }
-        .padding(.trailing, 2)
-        .background(selected ? tint.opacity(0.13) : Color.white.opacity(hovering ? 0.06 : 0))
-        .overlay(alignment: .trailing) { Rectangle().fill(DeckTheme.border).frame(width: 1, height: 16).allowsHitTesting(false) }
-        .overlay(alignment: .bottom) { Rectangle().fill(selected ? tint : .clear).frame(height: 2).allowsHitTesting(false) }
-        .onHover { hovering = $0 }
+            if count > 1 {
+                Text("\(number)/\(count)").monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            }
+        }.font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 4).frame(height: 24).contentShape(Rectangle())
     }
 }
 private struct TerminalRecovery: View {

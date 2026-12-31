@@ -5,6 +5,7 @@ import DeckCore
 struct WorkspaceView: View {
     @ObservedObject var model: WorkspaceModel
     @State private var editPreset=false
+    @State private var terminalFilter = ""
     @AppStorage("showThumbnails") private var showThumbnails=false
     @AppStorage("previewSmoothing") private var previewSmoothing=true
     @AppStorage("showHostMetrics") private var showHostMetrics=true
@@ -52,13 +53,13 @@ struct WorkspaceView: View {
             }
         }
         .overlay(alignment: .top) {
-            if !toolbarVisible && model.viewMode != .terminal {
+            if !toolbarVisible && model.viewMode.showsDesktop {
                 Color.clear.frame(height: 5).contentShape(Rectangle())
                     .onHover { inside in
                         guard inside, NSEvent.pressedMouseButtons == 0 else { return }
                         withAnimation { revealChrome = true }
                     }
-                    .padding(.trailing, 100)
+                    .padding(.trailing, 115)
             }
         }
         .padding(.top,model.isFullScreen ? fullScreenTopInset:0)
@@ -73,6 +74,8 @@ struct WorkspaceView: View {
         .animation(reduceMotion ? nil:.smooth(duration:0.18),value:toolbarVisible)
         .overlay(alignment:.bottom) {if let s=model.focused {FeedbackToast(session:s).padding(.bottom,14)}}
         .onChange(of:chromeMode){_,_ in revealChrome=false;pinnedChrome=false;hideTask?.cancel()}
+        .onChange(of: model.showsAllTerminals) { _, _ in terminalFilter = "" }
+        .onChange(of: toolbarVisible) { _, visible in if !visible { terminalFilter = "" } }
         .sheet(item:$model.sshRequest){SSHUnlockSheet(model:model,request:$0)}
         .sheet(item:$model.profileDraft){ProfileEditor(model:model,profile:$0.profile,duplicateSource:$0.duplicateSource)}
         .sheet(item: $model.terminalBrowser, onDismiss: {
@@ -93,7 +96,12 @@ struct WorkspaceView: View {
             if model.visible.isEmpty {
                 ContentUnavailableView("Your remote workspace",systemImage:"display.2",description:Text("Add connections and choose a workspace."))
             } else if model.viewMode == .overview {
-                CompactGrid(model:model)
+                if model.showsAllTerminals {
+                    TerminalGrid(model: model, connection: nil, filter: terminalFilter) { session, tab in
+                        Button("Open terminal") { model.selectTerminal(tab.id, in: session) }
+                        Button("Show connection terminals") { model.showTerminalGrid(session) }
+                    }
+                } else { CompactGrid(model:model) }
             } else if let s=model.focused {
                 VStack(spacing:0) {
                     DesktopPanel(session:s,model:model, quickControls: toolbarVisible ? nil : quickControls)
@@ -105,9 +113,15 @@ struct WorkspaceView: View {
     private var filmstrip: some View {
         let sessions = model.visible
         let byID = Dictionary(uniqueKeysWithValues:sessions.map{($0.id,$0)})
-        return ReorderLane(axis:.horizontal,extent:180,ids:sessions.map(\.id),tint:activeTint,reorder:model.moveFilmstrip) { id in
-            if let session=byID[id] {DesktopTile(session:session,model:model,gridReorder:false)}
-        }.id(model.workspace.id).frame(height:112).background(DeckTheme.background)
+        return HStack(spacing: 0) {
+            OverviewSwitch(model: model, vertical: true)
+                .background(DeckTheme.panel)
+                .overlay(Rectangle().fill(DeckTheme.border).frame(height: 1).allowsHitTesting(false))
+            ReorderLane(axis:.horizontal,extent:180,ids:sessions.map(\.id),tint:activeTint,
+                        reorder:model.moveFilmstrip, selectedID:model.focused?.id) { id in
+                if let session=byID[id] {DesktopTile(session:session,model:model,gridReorder:false)}
+            }.id(model.workspace.id)
+        }.frame(height:112).background(DeckTheme.background)
     }
     private var sidebar: some View {
         let sessions = model.sidebarSessions
@@ -119,8 +133,7 @@ struct WorkspaceView: View {
                 if let s=byID[id] {
                     Button {
                         model.updateWorkspace{if !$0.profiles.contains(s.id){$0.profiles.append(s.id)};$0.focused=s.id}
-                        if model.workspace.focusMode && !s.profile.hasVNC {model.setViewMode(.terminal)}
-                        model.requestKeyboardFocus()
+                        model.openPreview(s)
                     } label: {
                         SidebarRow(session:s,selected:model.focused?.id==s.id).frame(maxHeight:.infinity).contentShape(Rectangle())
                     }.buttonStyle(.plain).contextMenu {
@@ -151,9 +164,16 @@ struct WorkspaceView: View {
                 }.frame(maxWidth:min(220,available.size.width*0.3),alignment:.leading)
             }
             if model.viewMode == .overview {
+                OverviewSwitch(model: model, compact: available.size.width < 510)
+                if model.showsAllTerminals {
+                    TerminalColumns()
+                    TextField("Find terminal", text: $terminalFilter).textFieldStyle(.roundedBorder)
+                        .frame(width: available.size.width < 360 ? 104 : 130)
+                } else {
                 Picker("Grid columns",selection:Binding(get:{model.workspace.gridMode ?? 0},set:{v in model.updateWorkspace{$0.gridMode=v}})) {
                     Text("Fit all").tag(0);ForEach([2,3,4,5],id:\.self){Text("\($0) × N").tag($0)}
                 }.labelsHidden().fixedSize()
+                }
                 ToolbarDragSpace()
             } else if let s=model.focused {
                 FocusedConnectionControls(session:s,model:model)
@@ -200,15 +220,14 @@ struct WorkspaceView: View {
             }
     }
     private func selectWorkspace(_ preset: WorkspacePreset) {
-        model.focused?.releaseInput()
-        model.saved.selectedWorkspace=preset.id;model.updateRenderingRates();model.persist();model.requestKeyboardFocus()
+        model.switchWorkspace(to: preset.id)
     }
     private var errorBanner: some View {
         HStack {Text(model.error).font(.caption).textSelection(.enabled);Spacer();Button{model.error=""}label:{Image(systemName:"xmark")}}.padding(6).background(.orange.opacity(0.12))
     }
 }
 
-/// In terminal mode these controls share the tab strip's layout. Floating
+/// In terminal mode these controls share the terminal navigator. Floating
 /// controls would cover the new-tab and actions buttons at the same corner.
 struct WorkspaceQuickControls: View {
     @ObservedObject var model: WorkspaceModel
@@ -223,6 +242,11 @@ struct WorkspaceQuickControls: View {
                 button(target.symbol, "Show " + target.title + " · ⌘⇧T") {
                     model.setViewMode(target, focusKeyboard: true)
                 }
+            }
+            if model.viewMode == .overview && !model.showsAllTerminals {
+                button("terminal", "All terminals") { model.showTerminalGrid() }
+            } else {
+                button("square.grid.2x2", "All connections") { model.setViewMode(.overview) }
             }
             button("sidebar.left", "Connections sidebar", action: toggleSidebar)
             button("chevron.down", "Show toolbar and view modes", action: showToolbar)

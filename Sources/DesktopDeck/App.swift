@@ -23,14 +23,19 @@ import DeckCore
                 Button("Server Terminals…") { model.terminalBrowser = model.focused }
                     .disabled(model.focused?.profile.usesSSH != true)
                 Divider()
-                if model.viewMode == .terminal, let session = model.focused {
-                    Button("New Tab") { _ = model.openTerminal(session) }
+                Button("Connection Terminals") { model.toggleTerminalGrid() }
+                    .keyboardShortcut("g", modifiers: [.option, .command])
+                    .disabled(model.focused?.profile.usesSSH != true)
+                Button("All Terminals") { model.showTerminalGrid() }
+                    .keyboardShortcut("g", modifiers: [.option, .command, .shift])
+                if model.viewMode.showsTerminal, let session = model.focused {
+                    Button("New Terminal") { _ = model.openTerminal(session) }
                         .keyboardShortcut("t", modifiers: .command)
                     Divider()
-                    Button("Previous Tab") { model.cycleTerminal(by: -1) }
+                    Button("Previous Terminal") { model.cycleTerminal(by: -1) }
                         .keyboardShortcut("[", modifiers: [.command, .shift])
                         .disabled(session.terminals.count < 2)
-                    Button("Next Tab") { model.cycleTerminal(by: 1) }
+                    Button("Next Terminal") { model.cycleTerminal(by: 1) }
                         .keyboardShortcut("]", modifiers: [.command, .shift])
                         .disabled(session.terminals.count < 2)
                 } else {
@@ -43,6 +48,10 @@ import DeckCore
                 Button("Disconnect workspace") { model.visible.forEach{model.disconnect($0)} }
                 Button("Full screen"){model.toggleFullScreen()}.keyboardShortcut("f",modifiers:[.control,.command])
                 Divider()
+                Button("Previous Connection") { model.cycleConnection(by: -1) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.option, .command])
+                Button("Next Connection") { model.cycleConnection(by: 1) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.option, .command])
                 Button("Overview / Focus") {model.setViewMode(model.viewMode == .overview ? model.focused?.profile.preferredSurface ?? .desktop:.overview,focusKeyboard:true)}.keyboardShortcut("g",modifiers:[.command,.shift])
                 Button("Desktop / Terminal") {
                     model.setViewMode(model.viewMode == .terminal ? .desktop:.terminal,focusKeyboard:true)

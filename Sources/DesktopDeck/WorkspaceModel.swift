@@ -250,6 +250,15 @@ import CVNC
 
 @MainActor final class WorkspaceModel: ObservableObject {
     var keyboardMenuTracking = false
+    // A monitor never changes a profile's last interactive surface.
+    enum TerminalGridScope: Equatable { case connection(UUID), workspace(UUID) }
+    @Published private var gridScope: TerminalGridScope?
+    var showsAllTerminals: Bool { gridScope == .workspace(workspace.id) && !workspace.focusMode }
+    var showsTerminalGrid: Bool {
+        guard workspace.focusMode, let s = focused, s.profile.usesSSH else { return false }
+        return gridScope == .connection(s.id)
+    }
+    var terminalCount: Int { visible.reduce(0) { $0 + $1.terminals.count } }
     @Published var sessions=[DesktopSession]()
     @Published var saved=SavedState()
     @Published var error=""
@@ -276,7 +285,8 @@ import CVNC
     }
     private var observations=[UUID:AnyCancellable]()
     func observe(_ session: DesktopSession) {
-        observations[session.id]=Publishers.Merge(session.$phase.removeDuplicates().map{_ in ()},session.$profile.removeDuplicates().map{_ in ()})
+        observations[session.id]=Publishers.Merge3(session.$phase.removeDuplicates().map{_ in ()},
+            session.$profile.removeDuplicates().map{_ in ()}, session.$terminals.map { _ in () })
             .sink { [weak self] _ in self?.objectWillChange.send() }
     }
     func assignColor(_ session: DesktopSession) {
@@ -298,23 +308,66 @@ import CVNC
     var focused: DesktopSession? { sessions.first{$0.id==workspace.focused} ?? visible.first }
     var viewMode: ViewMode {
         guard workspace.focusMode,let s=focused else {return .overview}
-        return s.profile.preferredSurface
+        return showsTerminalGrid ? .terminal : s.profile.preferredSurface
     }
+
+    func showTerminalGrid(_ session: DesktopSession? = nil) {
+        if let session, !session.profile.usesSSH || !visible.contains(where: { $0 === session }) { return }
+        keyboardFocusRequest = nil
+        focused?.releaseInput()
+        gridScope = session.map { .connection($0.id) } ?? .workspace(workspace.id)
+        updateWorkspace {
+            $0.focusMode = session != nil
+            if let session { $0.focused = session.id }
+        }
+    }
+
+    func toggleTerminalGrid() {
+        guard let session = focused, session.profile.usesSSH else { return }
+        if showsTerminalGrid, let tab = session.selectedTab { selectTerminal(tab.id, in: session) }
+        else { showTerminalGrid(session) }
+    }
+
+    func cycleConnection(by delta: Int) {
+        let items = visible
+        guard let index = items.firstIndex(where: { $0 === focused }), items.count > 1 else { return }
+        openPreview(items[(index + items.count + delta % items.count) % items.count])
+    }
+
+    func switchWorkspace(to id: UUID) {
+        focused?.releaseInput()
+        keyboardFocusRequest = nil
+        gridScope = nil
+        saved.selectedWorkspace = id
+        updateRenderingRates()
+        persist()
+        requestKeyboardFocus()
+    }
+
     func openPreview(_ session: DesktopSession) {
-        setViewMode(session.profile.preferredSurface, for: session, focusKeyboard: true)
+        if session.profile.preferredSurface.showsTerminal && session.terminals.isEmpty {
+            showTerminalGrid(session)
+        } else {
+            setViewMode(session.profile.preferredSurface, for: session, focusKeyboard: true)
+        }
     }
 
     func setViewMode(_ mode: ViewMode, for target: DesktopSession? = nil, focusKeyboard: Bool = false) {
-        if mode == .overview {keyboardFocusRequest=nil;updateWorkspace{$0.focusMode=false};return}
+        if mode == .overview {
+            gridScope = nil
+            keyboardFocusRequest = nil
+            updateWorkspace { $0.focusMode = false }
+            return
+        }
         guard let s = target ?? focused, s.profile.supports(mode) else { return }
-        if mode.showsTerminal && s.terminals.isEmpty {_=openTerminal(s,present:false)}
+        gridScope = nil
         s.releaseInput()
         if s.surfaceMode != mode.rawValue { s.surfaceMode = mode.rawValue }
         updateWorkspace{$0.focusMode=true;$0.focused=s.id}
         if focusKeyboard {requestKeyboardFocus()}
     }
     func requestKeyboardFocus(terminal: Bool=false) {
-        guard let s=focused,viewMode != .overview else {keyboardFocusRequest=nil;return}
+        guard let s=focused,viewMode != .overview,!showsTerminalGrid else {keyboardFocusRequest=nil;return}
         let terminalID: UUID?
         if terminal || !viewMode.showsDesktop {
             guard viewMode.showsTerminal,let tab=s.selectedTab else {keyboardFocusRequest=nil;return}
@@ -323,7 +376,7 @@ import CVNC
         let id=UUID(),profile=s.id
         keyboardFocusRequest=KeyboardFocusRequest(id:id,profile:profile,terminal:terminalID,window:NSApp.keyWindow) {[weak self] in
             guard let self,self.keyboardFocusRequest?.id==id,self.focused?.id==profile else {return false}
-            return terminalID.map{self.viewMode.showsTerminal && self.focused?.selectedTerminal==$0} ?? self.viewMode.showsDesktop
+            return terminalID.map{!self.showsTerminalGrid && self.viewMode.showsTerminal && self.focused?.selectedTerminal==$0} ?? self.viewMode.showsDesktop
         }
     }
     func keyboardFocus(for profile: UUID,terminal: UUID?=nil) -> KeyboardFocusRequest? {
@@ -439,7 +492,12 @@ import CVNC
         selectSession(s,display:created.display);await refreshSessions(s)
     }
     func selectTerminal(_ id: UUID, in session: DesktopSession) {
-        guard session === focused, session.terminals.contains(where: { $0.id == id }) else { return }
+        guard let tab = session.terminals.first(where: { $0.id == id }), !tab.isEnding else { return }
+        if showsAllTerminals || showsTerminalGrid {
+            presentTerminal(tab, in: session, focusKeyboard: true)
+            return
+        }
+        guard session === focused else { return }
         if session.selectedTerminal != id {
             session.selectedTerminal = id
             persist()
@@ -461,8 +519,11 @@ import CVNC
         return tab
     }
     func presentTerminal(_ tab: TerminalTab, in s: DesktopSession, focusKeyboard: Bool) {
+        let keepSplit = !showsAllTerminals && !showsTerminalGrid && s.surfaceMode == "split"
+        gridScope = nil
+        s.releaseInput()
         s.selectedTerminal = tab.id
-        s.surfaceMode = s.surfaceMode == "split" ? "split" : "terminal"
+        s.surfaceMode = keepSplit ? "split" : "terminal"
         updateWorkspace {
             if !$0.profiles.contains(s.id) { $0.profiles.append(s.id) }
             $0.focused = s.id

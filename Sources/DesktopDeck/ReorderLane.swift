@@ -8,6 +8,7 @@ struct ReorderLane<Cell: View>: View {
     let ids: [UUID]
     let tint: Color
     let reorder: ([UUID]) -> Void
+    var selectedID: UUID? = nil
     @ViewBuilder let cell: (UUID) -> Cell
 
     private struct Lift {
@@ -68,6 +69,14 @@ struct ReorderLane<Cell: View>: View {
             .coordinateSpace(name: viewport)
             .scrollIndicators(.never)
             .scrollPosition($scroll)
+            .onChange(of: selectedID, initial: true) { _, id in
+                guard axis == .horizontal, lift == nil, let id, let index = ids.firstIndex(of: id) else { return }
+                let leading = CGFloat(index) * extent
+                if leading < scrollOffset || leading + extent > scrollOffset + size.width {
+                    let target = min(max(0, contentLength - size.width), max(0, leading - (size.width - extent) / 2))
+                    withAnimation(motion) { scroll.scrollTo(x: target) }
+                }
+            }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 coordinate(geometry.contentOffset)
             } action: { _, value in scrollOffset = value }

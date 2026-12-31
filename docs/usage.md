@@ -36,9 +36,17 @@ TurboVNC Session Manager is an optional capability: list and pin existing displa
 
 Each SSH profile has terminal tabs powered by SwiftTerm. Choose **Desktop**, **Terminal** (the whole work area), or **Split** with a draggable boundary. **Command-Shift-T** switches desktop/terminal. Switching views preserves terminal sessions and VNC connections. Selecting a connection, preview, view mode or terminal tab transfers keyboard focus to its active surface without a second click. Frame updates, recovery and MCP navigation do not repeatedly take focus from search or settings. Saving names, groups, colors or auto-connect settings also preserves live connections. Enabling Auto-connect immediately connects an idle profile and enables connection on future launches; disabling it leaves current sessions running. Changing VNC connection settings detaches its transport. Existing terminal tabs keep their original SSH binding; tabs from previous settings show their target. Connect opens or reconnects a terminal for the current settings without terminating older shells.
 
-In Terminal mode, use **Command-T** to open a tab and **Command-Shift-[** or **Command-Shift-]** to switch tabs. The chevron lists all tabs, including those outside the visible strip. Right-click a tab to rename it. Clear the name to restore the automatic title. Desktop Deck saves custom names and the selected tab locally.
+### Terminal grids
 
-A shared tmux pane has one grid. In tmux’s default **latest** mode, click the terminal or choose **Fit Terminal to Window** from the tab menu to use this Mac’s dimensions. Another client can take over by typing or resizing. A restored background tab starts with the existing shared grid when available.
+Click the terminal count on a connection or press **Command-Option-G** to see its terminals. Click a tile to focus that shell. Click the grid count to return. The **New terminal** tile, **+** and **Command-T** open a new shell. Opening a grid alone creates no sessions.
+
+The two buttons at the left edge of the filmstrip open **Connections** and **Terminals**. The second view (**Command-Option-Shift-G**) shows terminals already opened on this Mac for the current workspace. Search by connection or terminal name. Use **Server Terminals** to join other tmux sessions. The filmstrip stays in connection order. Click a connection or use **Command-Option-Left** and **Command-Option-Right** to return to its last desktop, terminal or split view.
+
+**Auto** keeps tiles readable and scrolls when necessary. Choose **Fit all** for a single wall or set two to five columns. Text previews refresh about once a second while visible. Monitoring a grid sends no keystrokes or resize requests.
+
+Click the terminal title to pick another shell, or use **Command-Shift-[** and **Command-Shift-]**. Right-click a title or a tile in the connection grid to rename it. Clear the name to restore the automatic title. Desktop Deck saves custom names and the selected terminal locally.
+
+A shared tmux pane has one grid. In tmux’s default **latest** mode, click the terminal or choose **Fit Terminal to Window** from the terminal actions menu to use this Mac’s dimensions. Another client can take over by typing or resizing. A restored background tab starts with the existing shared grid when available.
 
 **Scrollback**. Deck enables tmux mouse scrolling for sessions it owns, preserving explicit per-session overrides. Scroll back down or press **q** in tmux copy mode to resume live output. Hold **Shift** while dragging to select text locally. Joining an existing session leaves its mouse settings alone. With standard tmux bindings, **Control-B** then **[** opens copy mode even with mouse scrolling disabled.
 
