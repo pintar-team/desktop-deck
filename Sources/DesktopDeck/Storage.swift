@@ -16,6 +16,7 @@ struct SavedTerminal: Codable {
     var tmuxSessionPossible: Bool?
     var customTitle: String?
     var selected: Bool?
+    var serverTarget: ServerTerminalID?
 }
 enum Storage {
     static var stateURL: URL { LocalRPC.directory.appendingPathComponent("workspace.json") }

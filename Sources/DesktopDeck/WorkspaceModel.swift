@@ -254,6 +254,7 @@ import CVNC
     @Published var search=""
     var keyInspection: Task<Void, Never>?
     @Published var profileDraft: ProfileDraft?
+    @Published var terminalBrowser: DesktopSession?
     @Published var sshRequest: SSHRequest?
     @Published var keyboardFocusRequest: KeyboardFocusRequest?
     @Published var isFullScreen=false
@@ -343,7 +344,7 @@ import CVNC
             s.terminals.map { tab in
                 SavedTerminal(id: tab.id, profile: s.id, reconnect: tab.desired, profileSnapshot: tab.profile,
                               tmuxSessionPossible: tab.tmuxSessionPossible, customTitle: tab.customTitle,
-                              selected: tab.id == s.selectedTerminal)
+                              selected: tab.id == s.selectedTerminal, serverTarget: tab.serverTarget)
             }
         }
         do { try Storage.save(saved) } catch { self.error=error.localizedDescription }
@@ -369,6 +370,7 @@ import CVNC
             for record in records {
                 let tab = makeTerminal(session, id: record.id, profile: record.profileSnapshot,
                                        tmuxSessionPossible: record.tmuxSessionPossible)
+                if let target = record.serverTarget { tab.bindExisting(target) }
                 if let title = record.customTitle { tab.rename(title) }
                 session.terminals.append(tab)
                 if record.reconnect { tab.connect() }
@@ -448,13 +450,23 @@ import CVNC
         selectTerminal(session.terminals[(index + count + offset % count) % count].id, in: session)
     }
     func openTerminal(_ s: DesktopSession,present: Bool=true,focusKeyboard: Bool=true) -> TerminalTab {
-        let tab=makeTerminal(s);s.terminals.append(tab);s.selectedTerminal=tab.id;tab.connect()
-        if present {
-            s.surfaceMode=s.surfaceMode=="split" ? "split":"terminal"
-            updateWorkspace {if !$0.profiles.contains(s.id) {$0.profiles.append(s.id)};$0.focused=s.id;$0.focusMode=true}
-            if focusKeyboard {requestKeyboardFocus(terminal:true)}
+        let tab = makeTerminal(s)
+        s.terminals.append(tab)
+        s.selectedTerminal = tab.id
+        tab.connect()
+        if present { presentTerminal(tab, in: s, focusKeyboard: focusKeyboard) }
+        else { updateRenderingRates(); persist() }
+        return tab
+    }
+    func presentTerminal(_ tab: TerminalTab, in s: DesktopSession, focusKeyboard: Bool) {
+        s.selectedTerminal = tab.id
+        s.surfaceMode = s.surfaceMode == "split" ? "split" : "terminal"
+        updateWorkspace {
+            if !$0.profiles.contains(s.id) { $0.profiles.append(s.id) }
+            $0.focused = s.id
+            $0.focusMode = true
         }
-        updateRenderingRates();persist();return tab
+        if focusKeyboard { requestKeyboardFocus(terminal: true) }
     }
     func closeTerminal(_ tab: TerminalTab,in session: DesktopSession,endSession: Bool) async throws {
         guard session.terminals.contains(where:{$0.id==tab.id}),!tab.isEnding else {throw DeckError("Terminal is already closing or closed")}
@@ -477,7 +489,7 @@ import CVNC
         }
         persist()
     }
-    private func makeTerminal(_ s: DesktopSession,id: UUID=UUID(),profile: Profile?=nil,tmuxSessionPossible: Bool?=nil) -> TerminalTab {
+    func makeTerminal(_ s: DesktopSession,id: UUID=UUID(),profile: Profile?=nil,tmuxSessionPossible: Bool?=nil) -> TerminalTab {
         let tab=TerminalTab(profile:profile ?? s.profile,id:id,tmuxSessionPossible:tmuxSessionPossible)
         tab.view.feedback = {[weak s] message in s?.showFeedback(message)}
         s.terminalObservations[tab.id]=tab.$connection.removeDuplicates().sink {[weak self,weak s] _ in s?.objectWillChange.send();self?.objectWillChange.send()}

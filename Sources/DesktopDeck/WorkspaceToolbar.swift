@@ -61,6 +61,9 @@ struct ConnectionActions: View {
     @ObservedObject var session: DesktopSession
     @ObservedObject var model: WorkspaceModel
     var body: some View {
+        if session.profile.usesSSH {
+            Button("Server Terminals…") { model.terminalBrowser = session }
+        }
         if let request = session.pendingKey { SSHUnlockButton(model: model, request: request) }
         else if session.profile.usesSSH { Button("Check SSH Key…") { model.inspectKey(session) } }
         Button(session.wantsConnection || session.isOnline ? "Reconnect now":"Connect"){model.connect(session)}

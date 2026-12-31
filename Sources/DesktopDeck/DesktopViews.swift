@@ -153,11 +153,13 @@ struct TerminalPanel: View {
             Button("Cancel", role: .cancel) {}
         }
         .alert("Close terminal tab?",isPresented:Binding(get:{closingTab != nil},set:{if !$0 {closingTab=nil}}),presenting:closingTab) { tab in
-            Button("End and Close",role:.destructive) {close(tab,endSession:true)}
+            if tab.serverTarget == nil {
+                Button("End and Close",role:.destructive) {close(tab,endSession:true)}
+            }
             if tab.mayHaveTmuxSession {Button("Close Tab Only") {close(tab,endSession:false)}}
             Button("Cancel",role:.cancel) {}
         } message: { tab in
-            Text(tab.mayHaveTmuxSession
+            Text(tab.serverTarget != nil ? "Closing this tab leaves the server terminal and other clients connected." : tab.mayHaveTmuxSession
                  ? "Close Tab Only leaves the tmux session running on the server and removes this tab."
                  : "Closing the tab ends its SSH shell.")
         }
@@ -202,6 +204,8 @@ struct TerminalPanel: View {
                 } label: { actionIcon("chevron.down") }
                 .help("All terminal tabs")
             }
+            Button { model.terminalBrowser = session } label: { actionIcon("server.rack") }
+                .help("Server Terminals").accessibilityLabel("Server Terminals")
             Button { _ = model.openTerminal(session) } label: { actionIcon("plus") }
                 .help("New terminal tab")
             if let tab = selected {

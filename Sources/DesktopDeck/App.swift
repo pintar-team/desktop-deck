@@ -19,6 +19,9 @@ import DeckCore
                 Button("Export configuration…"){model.exportConfiguration()}
             }
             CommandMenu("Terminal") {
+                Button("Server Terminals…") { model.terminalBrowser = model.focused }
+                    .disabled(model.focused?.profile.usesSSH != true)
+                Divider()
                 if model.viewMode == .terminal, let session = model.focused {
                     Button("New Tab") { _ = model.openTerminal(session) }
                         .keyboardShortcut("t", modifiers: .command)

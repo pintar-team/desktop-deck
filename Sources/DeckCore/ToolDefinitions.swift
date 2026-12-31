@@ -23,11 +23,11 @@ public enum ToolDefinitions {
             tool("screen_input","Send move/click/down/up/scroll/key/text. Requires current screenshot generations. key is an X11 keysym; down is boolean. Coordinates use remote pixels. Human input revokes MCP control.",desktop.merging(["action":"string","x":"integer","y":"integer","button":"integer","key":"integer","down":"boolean","text":"string","delta":"integer"]){_,n in n},["profile","generation","geometry","action"]),
             tool("clipboard","Read the remote text clipboard or write text (up to 1 MB). Write requires current generation and geometry and respects human input priority. Optional paste=true also sends Ctrl+V. Does not access the Mac clipboard. Inspect pending/status; acceptance is not proof of an application paste.",desktop.merging(["action":"string","text":"string","paste":"boolean"]){_,n in n},["profile","action"]),
             tool("screen_view","Select a profile; mode overview/desktop/terminal/split, zoom (1 = fit), local pan. Explicit width AND height request remote desktop resizing; inspect connections_list actual size and resolutionStatus for server confirmation.",session.merging(["mode":"string","zoom":"number","panX":"number","panY":"number","width":"integer","height":"integer"]){_,n in n},["profile"]),
-            tool("terminals_list","List terminal tabs and persistence capabilities for a connection.",session,["profile"]),
-            tool("terminal_open","Open an SSH terminal tab. Auto-detects optional tmux.",session,["profile"]),
+            tool("terminals_list","List local tabs. Set discover=true to also list live tmux sessions on the SSH account, with serverSession tokens and matching local tab IDs.",["profile":"string","discover":"boolean"],["profile"]),
+            tool("terminal_open","Pass serverSession from terminals_list to join the same live shell with full input, keeping other clients attached. Omit only to create a new terminal.",["profile":"string","serverSession":"string"],["profile"]),
             tool("terminal_read","Read bounded terminal buffer; returns generation and truncation metadata.",["terminal":"string","limit":"integer","cursor":"integer"],["terminal"]),
             tool("terminal_input","Send text, Enter or Ctrl-C to the same visible terminal. Sending input is not proof of command completion. Never replay automatically.",["terminal":"string","generation":"integer","text":"string","key":"string"],["terminal","generation"]),
-            tool("terminal_control","Reconnect or detach a terminal; close removes its tab and preserves tmux; end terminates the app-owned session and removes its tab.",["terminal":"string","action":"string"],["terminal","action"])
+            tool("terminal_control","Reconnect or detach a terminal; close removes its tab and preserves tmux; end terminates an app-owned session and is refused for joined tabs.",["terminal":"string","action":"string"],["terminal","action"])
         ]
     }()
 }

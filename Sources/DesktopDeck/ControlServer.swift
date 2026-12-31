@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import Darwin
 import DeckCore
+import CryptoKit
 
 final class ControlServer: @unchecked Sendable {
     private let fd: Int32
@@ -65,11 +66,11 @@ final class ControlServer: @unchecked Sendable {
         func terminal() throws -> TerminalTab {
             guard let t=sessions.flatMap(\.terminals).first(where:{$0.id.uuidString.caseInsensitiveCompare(string("terminal")) == .orderedSame}) else { throw DeckError("Unknown terminal ID") }; return t
         }
-        func terminalInfo(_ t: TerminalTab) -> [String:Any] { ["id":t.id.uuidString,"title":t.title,"status":t.status,"persistent":t.persistent,"generation":t.generation,"timing":t.view.timing.snapshot,"viewState":["attached":t.view.window != nil,"focused":t.view.ownsKeyboardFocus,"width":t.view.bounds.width,"height":t.view.bounds.height]] }
+        func terminalInfo(_ t: TerminalTab) -> [String:Any] { ["id":t.id.uuidString,"joined":t.serverTarget != nil,"title":t.title,"status":t.status,"persistent":t.persistent,"generation":t.generation,"timing":t.view.timing.snapshot,"viewState":["attached":t.view.window != nil,"focused":t.view.ownsKeyboardFocus,"width":t.view.bounds.width,"height":t.view.bounds.height]] }
         switch tool {
         case "profiles_manage":return try manageProfiles(a)
         case "workspace_transfer":return try transferConfiguration(a)
-        case "connections_list": return ["version":"0.3.21","keyboardFocus":keyboardFocusRequest?.status ?? "idle","window":WindowLayout.info(NSApp.mainWindow),"profiles":sessions.map { s in
+        case "connections_list": return ["version":"0.3.22","keyboardFocus":keyboardFocusRequest?.status ?? "idle","window":WindowLayout.info(NSApp.mainWindow),"profiles":sessions.map { s in
             ["id":s.id.uuidString,"name":s.profile.name,"state":s.state,"detail":s.detail,"generation":s.connectionRevision,"geometry":s.geometry,"width":s.frame?.width ?? 0,"height":s.frame?.height ?? 0,"ssh":s.profile.usesSSH,"vnc":s.profile.hasVNC,"sessionManager":s.profile.sessionManager,"quality":s.profile.quality,"rendering":s.renderingInfo,"view":s.surfaceMode,"viewState":s.viewState,"resolutionStatus":s.resolutionStatus,"attempt":s.attemptNumber,"maxAttempts":ConnectionLimits.attempts,"retryIn":s.retryCountdown,"lastError":s.lastError,"hostMetrics":s.hostMetrics?.rpc ?? [:],"metricsError":s.hostMetricsError,"activity":s.activity.map{["perSecond":$0.perSecond,"unit":$0.unit,"segments":$0.segments] as [String:Any]} ?? [:]] as [String:Any]
         }]
         case "connection_control":
@@ -135,9 +136,33 @@ final class ControlServer: @unchecked Sendable {
             if let selection=ViewMode(rawValue:mode) {setViewMode(selection)}
             if a["width"] != nil || a["height"] != nil {try s.requestResolution(width:int("width"),height:int("height"))}
             if a["zoom"] != nil {s.zoom=min(8,max(0.25,double("zoom",s.zoom)))};s.pan=CGPoint(x:double("panX",s.pan.x),y:double("panY",s.pan.y));return ["zoom":s.zoom]
-        case "terminals_list": return ["terminals":try session().terminals.map(terminalInfo)]
+        case "terminals_list":
+            let s = try session()
+            guard a["discover"] as? Bool == true else { return ["terminals": s.terminals.map(terminalInfo)] }
+            let directory = try await s.terminalDirectory()
+            guard try session() === s else { throw DeckError("Profile changed") }
+            let rows = directory.sessions.map { row -> [String: Any] in
+                var item: [String: Any] = ["serverSession": row.id.token(for: s.profile), "name": row.name,
+                                          "command": row.command, "directory": row.directory,
+                                          "socket": row.id.socket.rawValue, "clients": row.clients]
+                if let tab = s.localTerminal(for: row) { item["terminal"] = tab.id.uuidString }
+                return item
+            }
+            return ["terminals": s.terminals.map(terminalInfo), "serverTerminals": rows,
+                    "tmuxAvailable": directory.available, "unavailableSockets": directory.unavailableSockets]
         case "terminal_open":
-            let s=try session(); guard s.profile.usesSSH else { throw DeckError("SSH not configured") }
+            let s = try session()
+            guard s.profile.usesSSH else { throw DeckError("SSH not configured") }
+            if a.keys.contains("serverSession") {
+                let key = string("serverSession")
+                guard !key.isEmpty else { throw DeckError("Expected serverSession from terminals_list") }
+                let directory = try await s.terminalDirectory()
+                guard let row = directory.sessions.first(where: { $0.id.token(for: s.profile) == key }) else {
+                    throw DeckError("Server terminal unavailable. Refresh terminals_list with discover=true.")
+                }
+                return terminalInfo(try joinTerminal(row.id, in: s, directory: directory))
+            }
+            guard a.keys.allSatisfy({ $0 == "profile" }) else { throw DeckError("Unexpected terminal_open argument") }
             return terminalInfo(openTerminal(s,focusKeyboard:false))
         case "terminal_read":
             let t = try terminal()
@@ -167,5 +192,12 @@ final class ControlServer: @unchecked Sendable {
             return terminalInfo(t)
         default: throw DeckError("Unsupported tool")
         }
+    }
+}
+
+private extension ServerTerminalID {
+    func token(for profile: Profile) -> String {
+        let binding = [profile.id.uuidString, profile.sshHost, String(profile.sshPort), profile.sshUser, profile.hostKeyAlias, key]
+        return Data(SHA256.hash(data: Data(binding.joined(separator: "\u{0}").utf8))).base64EncodedString()
     }
 }

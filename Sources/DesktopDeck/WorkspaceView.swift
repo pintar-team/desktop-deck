@@ -72,6 +72,9 @@ struct WorkspaceView: View {
         .onChange(of:chromeMode){_,_ in revealChrome=false;pinnedChrome=false;hideTask?.cancel()}
         .sheet(item:$model.sshRequest){SSHUnlockSheet(model:model,request:$0)}
         .sheet(item:$model.profileDraft){ProfileEditor(model:model,profile:$0.profile,duplicateSource:$0.duplicateSource)}
+        .sheet(item: $model.terminalBrowser, onDismiss: {
+            if model.viewMode.showsTerminal { model.requestKeyboardFocus(terminal: true) }
+        }) { ServerTerminalBrowser(session: $0, model: model) }
         .sheet(isPresented:$editPreset){WorkspacePresetEditor(model:model)}
     }
     private var quickControls: WorkspaceQuickControls {

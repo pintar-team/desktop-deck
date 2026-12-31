@@ -123,7 +123,13 @@ final class TerminalTiming: @unchecked Sendable {
     @Published var persistent=false
     @Published private(set) var isEnding=false
     private(set) var tmuxSessionPossible: Bool?
-    var mayHaveTmuxSession: Bool {profile.terminalMode != "plain" && tmuxSessionPossible != false}
+    // A joined session is never owned by this local tab, even after relaunch.
+    private(set) var serverTarget: ServerTerminalID?
+    func bindExisting(_ target: ServerTerminalID) {
+        serverTarget = target
+        tmuxSessionPossible = true
+    }
+    var mayHaveTmuxSession: Bool {serverTarget != nil || profile.terminalMode != "plain" && tmuxSessionPossible != false}
     @Published var generation=0
     var outputRevision: Int {view.timing.revision}
     @Published private(set) var view=DeckTerminalView(frame:NSRect(x:0,y:0,width:800,height:260))
@@ -171,13 +177,13 @@ final class TerminalTiming: @unchecked Sendable {
         view = next
         previous.retire()
     }
-    func connect() {
+    func connect(verifiedTarget: ServerTerminalID? = nil) {
         guard !isEnding else {return}
         lease = InputLease()
         retry = 0
-        startConnectionAttempt()
+        startConnectionAttempt(verifiedTarget: verifiedTarget)
     }
-    private func startConnectionAttempt() {
+    private func startConnectionAttempt(verifiedTarget: ServerTerminalID? = nil) {
         guard profile.usesSSH else { reportFailure("SSH is not configured for this profile"); return }
         sshRequest=nil
         desired=true; reconnect?.cancel(); generation += 1
@@ -195,7 +201,17 @@ final class TerminalTiming: @unchecked Sendable {
             guard let self else { return }
             do {
                 var useTmux = false
-                if profile.terminalMode != "plain" {
+                if let verifiedTarget, verifiedTarget == serverTarget {
+                    useTmux = true
+                } else if let target = serverTarget {
+                    let directory = try await Commands.serverTerminals(profile)
+                    guard !Task.isCancelled, desired, generation == g else { return }
+                    guard directory.sessions.contains(where: { $0.id == target }) else {
+                        reportFailure(directory.availabilityMessage(for: target))
+                        return
+                    }
+                    useTmux = true
+                } else if profile.terminalMode != "plain" {
                     let output = try await Commands.ssh(profile, TerminalCommands.probe)
                     useTmux = output.contains("DECK_TMUX")
                 }
@@ -205,7 +221,7 @@ final class TerminalTiming: @unchecked Sendable {
                     replaceEmulator()
                 }
                 persistent=useTmux;processActive=true;startedAt=ContinuousClock.now;view.timing.reset()
-                let command = persistent ? commands.attach : TerminalCommands.plain
+                let command = serverTarget?.attach ?? (persistent ? commands.attach : TerminalCommands.plain)
                 view.startProcess(
                     executable: "/usr/bin/ssh",
                     args: Commands.arguments(profile, interactive: true) + ["--", profile.sshHost, command],
@@ -266,6 +282,7 @@ final class TerminalTiming: @unchecked Sendable {
         desired=false; generation += 1; reconnect?.cancel(); stopping=processActive; view.terminate(); report(.offline,"Detached"); lease=InputLease()
     }
     func end() async throws {
+        guard serverTarget == nil else { throw DeckError("Use Close Tab Only for a joined server terminal.") }
         guard !isEnding else {throw DeckError("Terminal is already closing")}
         detach()
         isEnding=true
