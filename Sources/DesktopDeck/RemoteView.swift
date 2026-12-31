@@ -27,6 +27,7 @@ import CVNC
     private struct PointerRevision: Equatable {let connection: Int,geometry: Int}
     private var pointerPresses=[Int:PointerRevision]()
     private var panRevision: Int?
+    private weak var lockedWindow: NSWindow?
     private var wheel = WheelAccumulator()
     private var wheelConnection: Int?
     private var promisedImage: PromisedImageDrop?
@@ -133,11 +134,25 @@ import CVNC
         if !s.pointer(p.0,p.1,mask), button != nil { s.releaseInput() }
     }
     override func mouseDown(with e: NSEvent) {
-        if e.modifierFlags.contains(.option),interactive,let session,session.active {
+        if e.modifierFlags.contains(.option), let session = eventSession(e) {
             window?.makeFirstResponder(self);session.humanInput();panRevision=session.connectionRevision
         } else {panRevision=nil;mouse(e,button:1,down:true)}
+        // The native title bar overlaps our content. Reject a local window
+        // move for the whole remote press, including drags across the toolbar.
+        if interactive, let window, window.isMovable {
+            lockedWindow = window
+            window.isMovable = false
+        }
     }
-    override func mouseUp(with e: NSEvent) {if panRevision != nil {panRevision=nil;return};mouse(e,button:1,down:false)}
+    private func unlockWindow() {
+        lockedWindow?.isMovable = true
+        lockedWindow = nil
+    }
+    override func mouseUp(with e: NSEvent) {
+        defer { unlockWindow() }
+        if panRevision != nil {panRevision=nil;return}
+        mouse(e,button:1,down:false)
+    }
     override func rightMouseDown(with e: NSEvent) { mouse(e,button:4,down:true) }
     override func rightMouseUp(with e: NSEvent) { mouse(e,button:4,down:false) }
     override func otherMouseDown(with e: NSEvent) { mouse(e,button:2,down:true) }
@@ -175,13 +190,25 @@ import CVNC
     }
     override func magnify(with e: NSEvent) { guard let s=session else { return };s.humanInput();s.zoom=min(8,max(0.25,s.zoom*(1+e.magnification))); setNeedsDisplay(bounds) }
     func resetGestures() {
+        unlockWindow()
         pointerPresses.removeAll()
         panRevision = nil
         wheel.reset()
     }
     override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
-        if interactive, session?.inputView === self { session?.beginInput() }
+        guard interactive, let session, session.inputView === self else { return true }
+        // AppKit can focus us before delivering the mouseDown that caused it.
+        // Keep that press and its queued drag/up, but never accept events from
+        // before a surface switch, disconnect or earlier input reset.
+        if let event = NSApp.currentEvent,
+           [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type),
+           eventSession(event) === session,
+           window?.contentView?.hitTest(event.locationInWindow) === self {
+            session.beginInput(at: event.timestamp)
+        } else {
+            session.beginInput()
+        }
         return true
     }
     override func resignFirstResponder() -> Bool {
@@ -198,6 +225,7 @@ import CVNC
     }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window != nil && window !== newWindow {
+            unlockWindow()
             if interactive, session?.inputView === self { session?.releaseInput() }
             promisedImage?.cancel();promisedImage=nil
         }

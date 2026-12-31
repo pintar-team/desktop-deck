@@ -135,7 +135,9 @@ import CVNC
         for item in details.map({$0.trimmingCharacters(in:.whitespacesAndNewlines)}) where !item.isEmpty && item != summary && !lines.contains(item) {lines.append(item)}
         return lines.joined(separator:"\n")
     }
-    func beginInput() { inputSince = ProcessInfo.processInfo.systemUptime }
+    func beginInput(at timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        inputSince = max(inputSince, timestamp)
+    }
 
     func humanInput(invalidatePendingPaste: Bool = true) {
         if invalidatePendingPaste { inputActionRevision += 1 }

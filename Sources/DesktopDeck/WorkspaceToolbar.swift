@@ -19,6 +19,17 @@ struct ModeButtons: View {
         }}.fixedSize()
     }
 }
+/// Only unused toolbar space opts into dragging the local window.
+struct ToolbarDragSpace: View {
+    var body: some View {
+        Spacer(minLength: 24)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .allowsWindowActivationEvents()
+    }
+}
+
 struct FocusedConnectionControls: View {
     @ObservedObject var session: DesktopSession
     @ObservedObject var model: WorkspaceModel
@@ -26,7 +37,7 @@ struct FocusedConnectionControls: View {
       HStack(spacing:5) {
         Text(session.profile.name).font(.system(size:11,weight:.semibold)).foregroundStyle(session.tint).lineLimit(1).frame(maxWidth:150,alignment:.leading).fixedSize(horizontal:true,vertical:false).help(session.profile.name)
         if session.profile.sessionManager {sessionMenu.fixedSize()}
-        Spacer(minLength:4)
+        ToolbarDragSpace()
         HStack(spacing:5) {
             if model.viewMode.showsDesktop {
                 RemoteInputMenu(session:session, model:model).fixedSize()

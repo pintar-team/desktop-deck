@@ -12,6 +12,7 @@ import DeckCore
                 .font(.system(.body,design:.rounded))
                 .onAppear { delegate.model=model; model.start() }
         }.defaultSize(width:1440,height:900).windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.disabled)
         .commands {
             CommandGroup(replacing:.newItem) {}
             CommandGroup(after:.newItem) {

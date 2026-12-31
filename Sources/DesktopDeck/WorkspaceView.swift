@@ -54,7 +54,10 @@ struct WorkspaceView: View {
         .overlay(alignment: .top) {
             if !toolbarVisible && model.viewMode != .terminal {
                 Color.clear.frame(height: 5).contentShape(Rectangle())
-                    .onHover { if $0 { withAnimation { revealChrome = true } } }
+                    .onHover { inside in
+                        guard inside, NSEvent.pressedMouseButtons == 0 else { return }
+                        withAnimation { revealChrome = true }
+                    }
                     .padding(.trailing, 100)
             }
         }
@@ -151,7 +154,7 @@ struct WorkspaceView: View {
                 Picker("Grid columns",selection:Binding(get:{model.workspace.gridMode ?? 0},set:{v in model.updateWorkspace{$0.gridMode=v}})) {
                     Text("Fit all").tag(0);ForEach([2,3,4,5],id:\.self){Text("\($0) × N").tag($0)}
                 }.labelsHidden().fixedSize()
-                Spacer(minLength:4)
+                ToolbarDragSpace()
             } else if let s=model.focused {
                 FocusedConnectionControls(session:s,model:model)
             }
@@ -190,7 +193,7 @@ struct WorkspaceView: View {
                         repeat {
                             try? await Task.sleep(nanoseconds:1_500_000_000)
                             guard !Task.isCancelled else {return}
-                        } while model.keyboardMenuTracking
+                        } while model.keyboardMenuTracking || NSEvent.pressedMouseButtons != 0
                         withAnimation{revealChrome=false}
                     }
                 }
