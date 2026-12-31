@@ -20,9 +20,35 @@ public struct ServerTerminalID: Codable, Hashable, Sendable {
     }
 }
 
+/// tmux reports the window without its status lines. An SSH PTY includes them.
+public struct SharedTerminalSize: Equatable, Sendable {
+    static let format = "#{session_attached}:#{window_width}:#{window_height}:#{status}"
+    public let columns: Int
+    public let rows: Int
+
+    public init?(_ value: String) {
+        let fields = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 4, let clients = Int(fields[0]), clients > 0,
+              let width = Int(fields[1]), (2...1000).contains(width),
+              let height = Int(fields[2]), (1...500).contains(height) else { return nil }
+        let status: Int
+        switch fields[3] {
+        case "on": status = 1
+        case "off": status = 0
+        default:
+            guard let count = Int(fields[3]), (0...5).contains(count) else { return nil }
+            status = count
+        }
+        guard width * (height + status) <= 150_000 else { return nil }
+        columns = width
+        rows = height + status
+    }
+}
+
 public struct ServerTerminal: Identifiable, Sendable {
     public let id: ServerTerminalID
     public let clients: Int
+    public let sharedSize: SharedTerminalSize?
     public let command, directory, name: String
     public var deckID: UUID? {
         guard id.socket == .deck, name.hasPrefix("deck-"), let uuid = UUID(uuidString: String(name.dropFirst(5))),
@@ -41,7 +67,7 @@ public struct ServerTerminals: Sendable {
     public let unavailableSockets: [String]
 
     public static let discover: String = {
-        let format = ["#{pid}", "#{session_id}", "#{session_created}", "#{session_attached}",
+        let format = ["#{pid}", "#{session_id}", "#{session_created}", SharedTerminalSize.format,
                       "#{q:pane_current_command}", "#{b:pane_current_path}", "#{session_name}"].joined(separator: "\t")
         return "exec /bin/sh -c " + Shell.quote("""
         if ! command -v tmux >/dev/null 2>&1; then echo DECK_NO_TMUX; exit 0; fi
@@ -83,7 +109,7 @@ public struct ServerTerminals: Sendable {
             let f = line.split(separator: "\t", maxSplits: 7, omittingEmptySubsequences: false)
             guard f.count == 8, f[0] == "DECK_ROW", let pid = UInt64(f[1]), pid > 0, f[2].first == "$",
                   let number = UInt64(f[2].dropFirst()), let created = UInt64(f[3]), created > 0,
-                  let clients = Int(f[4]), clients >= 0 else { throw DeckError("Invalid tmux session list") }
+                  let clients = Int(f[4].prefix { $0 != ":" }), clients >= 0 else { throw DeckError("Invalid tmux session list") }
             let id = ServerTerminalID(socket: socket, pid: pid, number: number, created: created)
             guard seen.insert(id).inserted else { continue }
             func clean(_ value: Substring) -> String {
@@ -91,7 +117,8 @@ public struct ServerTerminals: Sendable {
                     !CharacterSet.controlCharacters.contains($0) && !CharacterSet.illegalCharacters.contains($0)
                 }))
             }
-            rows.append(ServerTerminal(id: id, clients: clients, command: clean(f[5]), directory: clean(f[6]), name: clean(f[7])))
+            rows.append(ServerTerminal(id: id, clients: clients,
+                                     sharedSize: SharedTerminalSize(String(f[4])), command: clean(f[5]), directory: clean(f[6]), name: clean(f[7])))
         }
         return Self(available: true, sessions: rows, unavailableSockets: failed)
     }

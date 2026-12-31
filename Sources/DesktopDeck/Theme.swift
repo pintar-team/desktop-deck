@@ -45,7 +45,16 @@ enum DeckTheme {
 struct WindowBackdrop: NSViewRepresentable {
     let updateLayout: (NSWindow,Bool,CGFloat)->Void
     func makeCoordinator() -> CloseConfirmation { CloseConfirmation() }
-    func makeNSView(context: Context) -> NSView {NSView()}
+    // WindowServer can start a title-bar drag before an underlying view
+    // receives mouseDown. Keep the entire workspace nonmovable from attachment.
+    final class BackdropView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.isMovable = false
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { BackdropView() }
     func updateNSView(_ view: NSView,context: Context) {
         DispatchQueue.main.async { [weak coordinator=context.coordinator] in
             guard let window=view.window else {return}
@@ -56,6 +65,7 @@ struct WindowBackdrop: NSViewRepresentable {
             if window.titlebarSeparatorStyle != .none {window.titlebarSeparatorStyle = .none}
             window.acceptsMouseMovedEvents=true
             if !window.styleMask.contains(.fullSizeContentView) {window.styleMask.insert(.fullSizeContentView)}
+            if window.isMovable { window.isMovable = false }
             window.backgroundColor=NSColor(red:0.025,green:0.04,blue:0.065,alpha:1)
             for button in [NSWindow.ButtonType.closeButton,.miniaturizeButton,.zoomButton] {window.standardWindowButton(button)?.isHidden=true}
             updateLayout(window,window.styleMask.contains(.fullScreen),WindowLayout.topInset(window))
@@ -79,9 +89,25 @@ struct WindowBackdrop: NSViewRepresentable {
             self.window=window
             original=window.delegate
             window.delegate=self
+            NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
+                                                   name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        }
+
+        // A nonmovable window does not automatically follow a removed screen.
+        @objc private func displaysChanged() {
+            guard let window, !window.styleMask.contains(.fullScreen),
+                  let screen = window.screen ?? NSScreen.main else { return }
+            let frame = window.frame
+            let toolbar = NSRect(x: frame.minX, y: frame.maxY - 30, width: frame.width, height: 30)
+            guard !NSScreen.screens.contains(where: {
+                let visible = $0.visibleFrame.intersection(toolbar)
+                return visible.width >= 64 && visible.height >= 16
+            }) else { return }
+            window.setFrame(window.constrainFrameRect(frame, to: screen), display: true)
         }
 
         func detach() {
+            NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
             if let window, window.delegate === self { window.delegate=original }
             window=nil
             original=nil

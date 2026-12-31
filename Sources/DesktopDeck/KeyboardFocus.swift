@@ -44,7 +44,9 @@ import AppKit
         let current=window.firstResponder
         if (current is NSTextView || current is NSTextField),current !== originResponder,!view.ownsKeyboardFocus {cancel("editing-changed");return}
         completed=true
-        status=window.makeFirstResponder(view) ? "focused":"declined"
+        let focused = window.makeFirstResponder(view)
+        status = focused ? "focused" : "declined"
+        if focused { (view as? DeckTerminalView)?.fitSharedTerminal() }
     }
     private func cancel(_ reason: String) {completed=true;status=reason}
 }

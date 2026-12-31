@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import DeckCore
 
@@ -24,9 +25,38 @@ struct ToolbarDragSpace: View {
     var body: some View {
         Spacer(minLength: 24)
             .frame(height: 28)
-            .contentShape(Rectangle())
-            .gesture(WindowDragGesture())
-            .allowsWindowActivationEvents()
+            .overlay(DragHandle())
+    }
+
+    private struct DragHandle: NSViewRepresentable {
+        func makeNSView(context: Context) -> HandleView { HandleView() }
+        func updateNSView(_ view: HandleView, context: Context) {}
+    }
+
+    final class HandleView: NSView {
+        private var anchor: NSPoint?
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            anchor = event.locationInWindow
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let anchor, let window, !window.styleMask.contains(.fullScreen) else { return }
+            // Only a press that started on this handle may move the window.
+            let point = window.convertPoint(toScreen: event.locationInWindow)
+            let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? window.screen
+            var frame = window.frame
+            frame.origin = NSPoint(x: point.x - anchor.x, y: point.y - anchor.y)
+            window.setFrameOrigin(window.constrainFrameRect(frame, to: screen).origin)
+        }
+
+        override func mouseUp(with event: NSEvent) { anchor = nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            anchor = nil
+        }
     }
 }
 

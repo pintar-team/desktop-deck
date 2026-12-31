@@ -64,6 +64,10 @@ import DeckCore
         VNCWorker.finishShutdown()
     }
     func applicationDidResignActive(_ notification: Notification) { model?.sessions.forEach{$0.releaseInput()};model?.updateRenderingRates() }
+    @objc private func windowGainedFocus(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        (window.firstResponder as? DeckTerminalView)?.fitSharedTerminal()
+    }
     @objc private func windowLostFocus(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         for session in model?.sessions ?? [] where session.inputView?.window === window {
@@ -76,6 +80,7 @@ import DeckCore
         }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(self, selector: #selector(windowGainedFocus), name: NSWindow.didBecomeKeyNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus), name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(menuTrackingBegan), name: NSMenu.didBeginTrackingNotification, object: nil)
         if let icon=Bundle.main.url(forResource:"AppIcon",withExtension:"icns") {NSApplication.shared.applicationIconImage=NSImage(contentsOf:icon)}

@@ -54,7 +54,7 @@ extension ServerTerminals {
         }
         if !tab.desired {
             tab.bindExisting(id)
-            tab.connect(verifiedTarget: id)
+            tab.connect(verifiedTarget: row)
         }
         presentTerminal(tab, in: session, focusKeyboard: false)
         return tab

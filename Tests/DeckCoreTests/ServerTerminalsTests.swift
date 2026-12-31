@@ -22,11 +22,24 @@ final class ServerTerminalsTests: XCTestCase {
         XCTAssertTrue(ServerTerminals.discover.contains("tmux -u -L"))
     }
 
+    func testWindowSizeIncludesStatusAndBoundsRemoteDimensions() throws {
+        let record = row("session").replacingOccurrences(of: "\t2\tsh", with: "\t2:151:42:on\tsh")
+        let session = try XCTUnwrap(parse(record).sessions.first)
+        XCTAssertEqual(session.clients, 2)
+        XCTAssertEqual(session.sharedSize?.columns, 151)
+        XCTAssertEqual(session.sharedSize?.rows, 43)
+        XCTAssertEqual(SharedTerminalSize("1:120:30:off")?.rows, 30)
+        XCTAssertEqual(SharedTerminalSize("1:120:30:3")?.rows, 33)
+        for value in ["0:120:30:on", "2:0:1:on", "1:999:499:on", "1:12:20:-1", "1:12:20:", "1:12:20:on:extra"] {
+            XCTAssertNil(SharedTerminalSize(value))
+        }
+    }
+
     func testAttachIsExactAndNeverRunsDisplayText() throws {
         let original = try XCTUnwrap(parse(row("strange ' session")).sessions.first)
         let command = original.id.attach
         XCTAssertTrue(command.contains("attach-session -E -t"))
-        for forbidden in ["strange", "new-session", " -d ", " -r ", "kill-session"] {
+        for forbidden in ["strange", "new-session", " -d ", " -r ", "kill-session", "set-option"] {
             XCTAssertFalse(command.contains(forbidden))
         }
         let restored = try JSONDecoder().decode(ServerTerminalID.self, from: JSONEncoder().encode(original.id))

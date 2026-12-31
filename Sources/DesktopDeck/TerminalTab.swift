@@ -34,6 +34,7 @@ final class TerminalTiming: @unchecked Sendable {
     var feedback: ((String)->Void)?
     var timing = TerminalTiming()
     private var retired = false
+    private var reportedViewportPixels = false
     private var monitor: Any?
     static let background = NSColor(srgbRed: 0.035, green: 0.046, blue: 0.065, alpha: 1)
 
@@ -56,6 +57,37 @@ final class TerminalTiming: @unchecked Sendable {
             }
             return event
         }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let oldSize = frame.size
+        super.setFrameSize(newSize)
+        if oldSize != newSize { reportedViewportPixels = false }
+    }
+
+    // In tmux's "latest" mode, a resize makes this client current. Alternate
+    // between viewport and cell-grid pixel bounds so the PTY reports a change
+    // even when its rows and columns are unchanged. Never send input to a shell.
+    func fitSharedTerminal() {
+        guard let tab = processDelegate as? TerminalTab, tab.view === self,
+              tab.persistent, tab.isOnline, !retired, window?.isKeyWindow == true,
+              !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { return }
+        var size = getWindowSize()
+        guard size.ws_col > 1, size.ws_row > 1 else { return }
+        if !reportedViewportPixels {
+            let pixels = convertToBacking(bounds).size
+            let width = UInt16(clamping: Int(pixels.width))
+            let height = UInt16(clamping: Int(pixels.height))
+            if width == size.ws_xpixel && height == size.ws_ypixel {
+                // Pixel dimensions are optional for a character terminal.
+                size.ws_xpixel = 0
+                size.ws_ypixel = 0
+            } else {
+                size.ws_xpixel = width
+                size.ws_ypixel = height
+            }
+        }
+        if process.updateWindowSize(&size) { reportedViewportPixels.toggle() }
     }
 
     func retire() {
@@ -82,7 +114,11 @@ final class TerminalTiming: @unchecked Sendable {
 
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 
-    override func mouseDown(with event: NSEvent) { human?(); super.mouseDown(with:event) }
+    override func mouseDown(with event: NSEvent) {
+        human?()
+        if !event.modifierFlags.contains(.shift) { fitSharedTerminal() }
+        super.mouseDown(with: event)
+    }
     override func paste(_ sender: Any) {
         human?();timing.input();super.paste(sender)
         if NSPasteboard.general.string(forType:.string) != nil {feedback?("Pasted")}
@@ -177,13 +213,13 @@ final class TerminalTiming: @unchecked Sendable {
         view = next
         previous.retire()
     }
-    func connect(verifiedTarget: ServerTerminalID? = nil) {
+    func connect(verifiedTarget: ServerTerminal? = nil) {
         guard !isEnding else {return}
         lease = InputLease()
         retry = 0
         startConnectionAttempt(verifiedTarget: verifiedTarget)
     }
-    private func startConnectionAttempt(verifiedTarget: ServerTerminalID? = nil) {
+    private func startConnectionAttempt(verifiedTarget: ServerTerminal? = nil) {
         guard profile.usesSSH else { reportFailure("SSH is not configured for this profile"); return }
         sshRequest=nil
         desired=true; reconnect?.cancel(); generation += 1
@@ -201,24 +237,34 @@ final class TerminalTiming: @unchecked Sendable {
             guard let self else { return }
             do {
                 var useTmux = false
-                if let verifiedTarget, verifiedTarget == serverTarget {
+                var sharedSize: SharedTerminalSize?
+                if let verifiedTarget, verifiedTarget.id == serverTarget {
                     useTmux = true
+                    sharedSize = verifiedTarget.sharedSize
                 } else if let target = serverTarget {
                     let directory = try await Commands.serverTerminals(profile)
                     guard !Task.isCancelled, desired, generation == g else { return }
-                    guard directory.sessions.contains(where: { $0.id == target }) else {
+                    guard let row = directory.sessions.first(where: { $0.id == target }) else {
                         reportFailure(directory.availabilityMessage(for: target))
                         return
                     }
                     useTmux = true
+                    sharedSize = row.sharedSize
                 } else if profile.terminalMode != "plain" {
-                    let output = try await Commands.ssh(profile, TerminalCommands.probe)
+                    let output = try await Commands.ssh(profile, commands.probe)
                     useTmux = output.contains("DECK_TMUX")
+                    sharedSize = commands.sharedSize(in: output)
                 }
                 guard !Task.isCancelled,desired,generation==g else { return }
                 tmuxSessionPossible = tmuxSessionPossible == true || useTmux
                 if persistent || view.terminalInputStateSnapshot()?.isAlternateBuffer == true {
                     replaceEmulator()
+                }
+                // A background restoration has no mounted view yet. Its placeholder
+                // frame must never shrink a session currently used by another Mac.
+                if useTmux, let sharedSize, view.window == nil {
+                    view.resize(cols: sharedSize.columns, rows: sharedSize.rows)
+                    view.setFrameSize(view.getOptimalFrameSize().size)
                 }
                 persistent=useTmux;processActive=true;startedAt=ContinuousClock.now;view.timing.reset()
                 let command = serverTarget?.attach ?? (persistent ? commands.attach : TerminalCommands.plain)

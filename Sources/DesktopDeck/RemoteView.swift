@@ -27,7 +27,6 @@ import CVNC
     private struct PointerRevision: Equatable {let connection: Int,geometry: Int}
     private var pointerPresses=[Int:PointerRevision]()
     private var panRevision: Int?
-    private weak var lockedWindow: NSWindow?
     private var wheel = WheelAccumulator()
     private var wheelConnection: Int?
     private var promisedImage: PromisedImageDrop?
@@ -137,19 +136,8 @@ import CVNC
         if e.modifierFlags.contains(.option), let session = eventSession(e) {
             window?.makeFirstResponder(self);session.humanInput();panRevision=session.connectionRevision
         } else {panRevision=nil;mouse(e,button:1,down:true)}
-        // The native title bar overlaps our content. Reject a local window
-        // move for the whole remote press, including drags across the toolbar.
-        if interactive, let window, window.isMovable {
-            lockedWindow = window
-            window.isMovable = false
-        }
-    }
-    private func unlockWindow() {
-        lockedWindow?.isMovable = true
-        lockedWindow = nil
     }
     override func mouseUp(with e: NSEvent) {
-        defer { unlockWindow() }
         if panRevision != nil {panRevision=nil;return}
         mouse(e,button:1,down:false)
     }
@@ -190,7 +178,6 @@ import CVNC
     }
     override func magnify(with e: NSEvent) { guard let s=session else { return };s.humanInput();s.zoom=min(8,max(0.25,s.zoom*(1+e.magnification))); setNeedsDisplay(bounds) }
     func resetGestures() {
-        unlockWindow()
         pointerPresses.removeAll()
         panRevision = nil
         wheel.reset()
@@ -225,7 +212,6 @@ import CVNC
     }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window != nil && window !== newWindow {
-            unlockWindow()
             if interactive, session?.inputView === self { session?.releaseInput() }
             promisedImage?.cancel();promisedImage=nil
         }

@@ -234,6 +234,9 @@ struct TerminalPanel: View {
         Text(tab.status)
         Divider()
         Button("Rename…") { editedName = tab.customTitle ?? ""; editingTab = tab }
+        if selected === tab, tab.persistent, tab.isOnline {
+            Button("Fit Terminal to Window") { tab.view.fitSharedTerminal() }
+        }
         Button("Refresh display") { tab.view.refreshDisplay() }
         Divider()
         Button("Reconnect") { tab.connect() }
