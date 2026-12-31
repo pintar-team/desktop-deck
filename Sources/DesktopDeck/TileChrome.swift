@@ -77,16 +77,19 @@ struct TileChrome: View {
     }
     private func header(size: CGSize,inset: CGFloat) -> some View {
         HStack(spacing:5) {
-            ConnectionMark(state:session.indicator,tint:session.tint)
+            ConnectionMark(state:session.previewIndicator,tint:session.tint)
+            if session.previewsTerminal && session.profile.hasVNC {
+                Image(systemName: "terminal").font(.system(size: 10)).foregroundStyle(session.tint)
+            }
             Text(session.profile.name).font(.system(size:12,weight:.semibold)).foregroundStyle(session.tint).lineLimit(1)
-            if !session.isOnline && size.width>=175 {
-                Text(session.connectionSummary).font(.system(size:10,weight:.medium)).foregroundStyle(.white.opacity(0.9)).lineLimit(1).truncationMode(.tail)
+            if session.previewIndicator != .online && size.width>=175 {
+                Text(session.previewSummary).font(.system(size:10,weight:.medium)).foregroundStyle(.white.opacity(0.9)).lineLimit(1).truncationMode(.tail)
             }
         }.padding(inset).shadow(color:.black,radius:1,y:1).contentShape(Rectangle()).onTapGesture(perform:open)
     }
     private var borderColor: Color {
         if emphasized {return session.tint}
-        switch session.indicator {
+        switch session.previewIndicator {
         case .offline:return .white.opacity(0.28)
         case .attention:return .orange.opacity(0.75)
         case .connecting,.online:return session.tint.opacity(0.55)

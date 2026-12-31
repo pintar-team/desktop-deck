@@ -45,16 +45,18 @@ struct WorkspaceView: View {
         }.frame(width:geometry.size.width,height:geometry.size.height,alignment:.leading)
       }
         .overlay(alignment:.topTrailing) {
-            if !toolbarVisible {
-                HStack(spacing:3) {
-                    Button {sidebarVisible.toggle()} label:{Image(systemName:"sidebar.left")}.help("Connections sidebar")
-                    Button {hideTask?.cancel();pinnedChrome=true;withAnimation{revealChrome=true}} label:{Image(systemName:"chevron.down")}.help("Show toolbar and view modes")
-                }.buttonStyle(.borderless).controlSize(.mini).foregroundStyle(activeTint).padding(.horizontal,5).frame(height:24)
-                    .background(DeckTheme.panel.opacity(0.92),in:RoundedRectangle(cornerRadius:4)).padding(4)
+            if !toolbarVisible && model.viewMode != .terminal {
+                quickControls
+                    .background(DeckTheme.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: 5))
+                    .padding(4)
             }
         }
-        .overlay(alignment:.top) {
-            if !toolbarVisible {Color.clear.frame(height:5).contentShape(Rectangle()).onHover {if $0 {withAnimation{revealChrome=true}}}.padding(.trailing,70)}
+        .overlay(alignment: .top) {
+            if !toolbarVisible && model.viewMode != .terminal {
+                Color.clear.frame(height: 5).contentShape(Rectangle())
+                    .onHover { if $0 { withAnimation { revealChrome = true } } }
+                    .padding(.trailing, 100)
+            }
         }
         .padding(.top,model.isFullScreen ? fullScreenTopInset:0)
         .background(WindowBackdrop(updateLayout:{window,fullScreen,inset in
@@ -72,6 +74,14 @@ struct WorkspaceView: View {
         .sheet(item:$model.profileDraft){ProfileEditor(model:model,profile:$0.profile,duplicateSource:$0.duplicateSource)}
         .sheet(isPresented:$editPreset){WorkspacePresetEditor(model:model)}
     }
+    private var quickControls: WorkspaceQuickControls {
+        WorkspaceQuickControls(model: model, toggleSidebar: { sidebarVisible.toggle() }) {
+            hideTask?.cancel()
+            pinnedChrome = true
+            withAnimation { revealChrome = true }
+        }
+    }
+
     private var content: some View {
         Group {
             if model.visible.isEmpty {
@@ -80,7 +90,7 @@ struct WorkspaceView: View {
                 CompactGrid(model:model)
             } else if let s=model.focused {
                 VStack(spacing:0) {
-                    DesktopPanel(session:s,model:model)
+                    DesktopPanel(session:s,model:model, quickControls: toolbarVisible ? nil : quickControls)
                     if showThumbnails { filmstrip }
                 }
             }
@@ -189,5 +199,36 @@ struct WorkspaceView: View {
     }
     private var errorBanner: some View {
         HStack {Text(model.error).font(.caption).textSelection(.enabled);Spacer();Button{model.error=""}label:{Image(systemName:"xmark")}}.padding(6).background(.orange.opacity(0.12))
+    }
+}
+
+/// In terminal mode these controls share the tab strip's layout. Floating
+/// controls would cover the new-tab and actions buttons at the same corner.
+struct WorkspaceQuickControls: View {
+    @ObservedObject var model: WorkspaceModel
+    let toggleSidebar: () -> Void
+    let showToolbar: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if model.viewMode != .overview, let session = model.focused,
+               session.profile.hasVNC, session.profile.usesSSH {
+                let target: ViewMode = model.viewMode == .terminal ? .desktop : .terminal
+                button(target.symbol, "Show " + target.title + " · ⌘⇧T") {
+                    model.setViewMode(target, focusKeyboard: true)
+                }
+            }
+            button("sidebar.left", "Connections sidebar", action: toggleSidebar)
+            button("chevron.down", "Show toolbar and view modes", action: showToolbar)
+        }
+        .fixedSize()
+        .foregroundStyle(model.focused?.tint ?? DeckTheme.accent)
+    }
+
+    private func button(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .medium))
+                .frame(width: 26, height: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
     }
 }

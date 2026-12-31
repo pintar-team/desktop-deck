@@ -24,7 +24,9 @@ Each profile receives a stable automatic accent from a twelve-color palette, avo
 
 For active SSH hosts, the sidebar and every preview show CPU and disk usage percentages with compact icons. Hover the sidebar values for OS, disk path, available/total space and sample time. The monitor shares one snapshot across profiles with the same configured SSH host, port and host-key alias. It polls every 30 seconds, runs only one bounded read-only SSH probe at a time and backs off on errors independently of VNC recovery. Linux uses `/proc/stat` counter deltas, macOS uses `top`, BSD uses `kern.cp_time`, and Unix disk space uses `df`; Windows uses built-in PowerShell/CIM when available. Disk usage is derived from space available to the account on `/` (Windows: the system drive), including reserved/shared-pool effects. Unsupported values show a dash; old samples dim after 90 seconds. Disable **Host CPU and disk · SSH** in the workspace menu. No metrics are persisted or exported.
 
-Terminal-only previews fit the complete current viewport, preserving its rows and columns without resizing the live terminal. They refresh once per second. Names and metrics sit over soft dark gradients for contrast on light content.
+The grid and filmstrip remember each connection’s last view. Select a preview to return to Desktop, Terminal or Split. Split uses a desktop preview. With the toolbar hidden, use the screen or terminal icon in the upper-right corner to switch between VNC and SSH.
+
+Terminal previews fit the complete current viewport, preserving its rows and columns without resizing the live terminal. They refresh once per second. Names and metrics sit over soft dark gradients for contrast on light content.
 
 Preview frame softening uses a 70 ms GPU blend with at most two textures and short-lived redraw timers; static views stop redrawing. It can be disabled in the view menu, and Reduce Motion disables it. The focused interactive screen always presents new pixels immediately. This is visual smoothing, not reconstructed motion or a claim of zero rendering cost.
 

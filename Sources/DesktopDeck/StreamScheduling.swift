@@ -18,7 +18,7 @@ import DeckCore
         let allVisible = overview && (workspace.gridMode ?? 0) == 0
         let tiles = Set(visibleTiles.values)
         let previews = Set(visible.filter {
-            $0.profile.hasVNC && $0.worker != nil && $0.id != selectedID &&
+            $0.profile.hasVNC && !$0.previewsTerminal && $0.worker != nil && $0.id != selectedID &&
             (allVisible || tiles.contains($0.id))
         }.map(\.id))
         for s in sessions where s.worker != nil {

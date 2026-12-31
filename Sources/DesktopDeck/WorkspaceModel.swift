@@ -52,8 +52,8 @@ import CVNC
     private var activitySampler=ActivitySampler()
     @Published private var sampledActivity: ActivityReading?
     private var activitySource: ActivitySource? {
-        guard isOnline else {return nil}
-        if profile.hasVNC {return .desktop(connectionRevision)}
+        guard previewIndicator == .online else {return nil}
+        if !previewsTerminal {return .desktop(connectionRevision)}
         return selectedTab.map { .terminal($0.id,$0.generation) }
     }
     var activity: ActivityReading? {sampledActivity?.source == activitySource ? sampledActivity:nil}
@@ -93,7 +93,22 @@ import CVNC
     @Published var terminals=[TerminalTab]()
     var terminalObservations=[UUID:AnyCancellable]()
     @Published var selectedTerminal: UUID?
-    @Published var surfaceMode="desktop"
+    var surfaceMode: String {
+        get { profile.preferredSurface.rawValue }
+        set { profile.surfaceMode = newValue }
+    }
+    var previewsTerminal: Bool { profile.preferredSurface == .terminal }
+    var previewIndicator: ConnectionIndicator {
+        previewsTerminal ? selectedTab?.connection.indicator ?? .offline : indicator
+    }
+    var previewSummary: String {
+        previewsTerminal ? selectedTab?.status ?? "No terminal" : connectionSummary
+    }
+    var previewKey: SSHRequest? { previewsTerminal ? selectedTab?.sshRequest : pendingKey }
+    var previewTooltip: String {
+        let summary = previewsTerminal ? "\(profile.name) · \(selectedTab?.title ?? "Terminal") · \(previewSummary)" : tooltip
+        return [summary, activity?.hint, previewsTerminal ? nil : streamHint].compactMap { $0 }.joined(separator: "\n")
+    }
     @Published var terminalHeight: CGFloat=260
     @Published var remoteSessions=[RemoteSession]()
     @Published var resolutionStatus=""
@@ -110,7 +125,7 @@ import CVNC
     var adaptiveQuality=7
     var qualityChanged=Date.distantPast
     var viewport=CGSize(width:1000,height:700)
-    init(_ profile: Profile) { self.profile=profile; id=profile.id; surfaceMode=profile.surfaceMode ?? "desktop" }
+    init(_ profile: Profile) { self.profile=profile; id=profile.id }
     var active: Bool {profile.hasVNC && phase == .connected}
     var tint: Color {DeckTheme.color(profile.tintHex ?? profile.autoTintHex ?? DeckTheme.palette[0].hex)}
     var tooltip: String {
@@ -280,14 +295,18 @@ import CVNC
     var focused: DesktopSession? { sessions.first{$0.id==workspace.focused} ?? visible.first }
     var viewMode: ViewMode {
         guard workspace.focusMode,let s=focused else {return .overview}
-        let mode=ViewMode(rawValue:s.surfaceMode) ?? .desktop
-        return s.profile.supports(mode) ? mode:(s.profile.hasVNC ? .desktop:.terminal)
+        return s.profile.preferredSurface
     }
-    func setViewMode(_ mode: ViewMode,focusKeyboard: Bool=false) {
+    func openPreview(_ session: DesktopSession) {
+        setViewMode(session.profile.preferredSurface, for: session, focusKeyboard: true)
+    }
+
+    func setViewMode(_ mode: ViewMode, for target: DesktopSession? = nil, focusKeyboard: Bool = false) {
         if mode == .overview {keyboardFocusRequest=nil;updateWorkspace{$0.focusMode=false};return}
-        guard let s=focused,s.profile.supports(mode) else {return}
+        guard let s = target ?? focused, s.profile.supports(mode) else { return }
         if mode.showsTerminal && s.terminals.isEmpty {_=openTerminal(s,present:false)}
-        s.releaseInput();s.surfaceMode=mode.rawValue
+        s.releaseInput()
+        if s.surfaceMode != mode.rawValue { s.surfaceMode = mode.rawValue }
         updateWorkspace{$0.focusMode=true;$0.focused=s.id}
         if focusKeyboard {requestKeyboardFocus()}
     }
@@ -319,7 +338,7 @@ import CVNC
     weak var viewerWindow: NSWindow?
     var visibleTiles = [UUID:UUID]()
     func persist() {
-        saved.profiles=sessions.map {s in var profile=s.profile;profile.surfaceMode=s.surfaceMode;return profile}
+        saved.profiles=sessions.map(\.profile)
         saved.terminals=sessions.flatMap { s in
             s.terminals.map { tab in
                 SavedTerminal(id: tab.id, profile: s.id, reconnect: tab.desired, profileSnapshot: tab.profile,
@@ -340,16 +359,21 @@ import CVNC
             } catch { self.error=error.localizedDescription }
         }
         do { server=try ControlServer(model:self) } catch { self.error=error.localizedDescription }
-        for record in terminalRecords {
-            if let s=sessions.first(where:{$0.id==record.profile}) {
-                let tab=makeTerminal(s,id:record.id,profile:record.profileSnapshot,tmuxSessionPossible:record.tmuxSessionPossible);s.terminals.append(tab)
+        let recordsByProfile = Dictionary(grouping: terminalRecords, by: \.profile)
+        for session in sessions {
+            guard let records = recordsByProfile[session.id] else { continue }
+            // Legacy workspaces have no selected flag. Prefer a tab that will
+            // reconnect over a newer detached tab, but respect explicit choices.
+            let matching = records.filter { ($0.profileSnapshot ?? session.profile).hasSameSSHConnection(as: session.profile) }
+            let selected = matching.first { $0.selected == true } ?? matching.last { $0.reconnect } ?? matching.last
+            for record in records {
+                let tab = makeTerminal(session, id: record.id, profile: record.profileSnapshot,
+                                       tmuxSessionPossible: record.tmuxSessionPossible)
                 if let title = record.customTitle { tab.rename(title) }
-                if tab.profile.hasSameTerminalConnection(as: s.profile),
-                   record.selected != false || s.selectedTerminal == nil {
-                    s.selectedTerminal = tab.id
-                }
+                session.terminals.append(tab)
                 if record.reconnect { tab.connect() }
             }
+            session.selectedTerminal = selected?.id
         }
         persist()
         network.pathUpdateHandler = { [weak self] path in

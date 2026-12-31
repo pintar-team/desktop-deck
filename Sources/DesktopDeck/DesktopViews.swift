@@ -31,16 +31,16 @@ struct DesktopTile: View {
                 Button(action:open) {
                     ZStack {
                         Color.black
-                        if session.profile.hasVNC {RemoteSurface(session:session,interactive:false).allowsHitTesting(false)}
+                        if !session.previewsTerminal {RemoteSurface(session:session,interactive:false).allowsHitTesting(false)}
                         else {TerminalPreview(session:session).allowsHitTesting(false)}
-                        if !session.isOnline {Color.black.opacity(0.32).allowsHitTesting(false)}
+                        if session.previewIndicator != .online {Color.black.opacity(0.32).allowsHitTesting(false)}
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Open \(session.profile.name)")
-                if let request = session.pendingKey, geo.size.height >= 48 {
+                if let request = session.previewKey, geo.size.height >= 48 {
                     SSHUnlockButton(model: model, request: request)
                         .labelStyle(.iconOnly).buttonStyle(.bordered).controlSize(.small)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if session.profile.hasVNC && session.frame==nil {
+                } else if !session.previewsTerminal && session.frame==nil {
                     VStack(spacing:8) {
                         if geo.size.height>=92 {Image(systemName:"display").font(.system(size:26,weight:.light)).foregroundStyle(session.tint.opacity(0.5)).allowsHitTesting(false)}
                         if session.desired && !session.needsAction {ProgressView().controlSize(.small).allowsHitTesting(false)}
@@ -50,22 +50,20 @@ struct DesktopTile: View {
             }.frame(width:geo.size.width,height:geo.size.height).clipped()
                 .overlay {TileChrome(session:session,emphasized:model.focused?.id==session.id || dropTarget,gridReorder:gridReorder,open:open)}
                 .dropDestination(for:String.self) {items,location in guard gridReorder,let value=items.first,let source=UUID(uuidString:value) else {return false};return model.moveInWorkspace(source,relativeTo:session.id,after:location.x>geo.size.width/2)} isTargeted:{dropTarget=gridReorder && $0}
-                .contextMenu {ConnectionActions(session:session,model:model);Divider();Button("Open terminal"){_=model.openTerminal(session)}.disabled(!session.profile.usesSSH);Button("Edit connection"){model.editProfile(session)};Button("Duplicate connection"){model.duplicateProfile(session)};ConnectionOrderMenu(session:session,model:model);ProfileColorMenu(session:session,model:model)}
+                .contextMenu {ConnectionActions(session:session,model:model);Divider();Button("New terminal tab"){_=model.openTerminal(session)}.disabled(!session.profile.usesSSH);Button("Edit connection"){model.editProfile(session)};Button("Duplicate connection"){model.duplicateProfile(session)};ConnectionOrderMenu(session:session,model:model);ProfileColorMenu(session:session,model:model)}
                 .onScrollVisibilityChange(threshold: 0.01) { visible in
                     model.preview(visibilityID, shows: visible ? session.id : nil)
                 }
                 .onDisappear { model.preview(visibilityID, shows: nil) }
-                .help([session.tooltip,session.activity?.hint,session.streamHint].compactMap{$0}.joined(separator:"\n"))
+                .help(session.previewTooltip)
         }
     }
-    private func open() {
-        model.updateWorkspace{$0.focused=session.id}
-        model.setViewMode(session.profile.hasVNC ? .desktop:.terminal,focusKeyboard:true)
-    }
+    private func open() { model.openPreview(session) }
 }
 struct DesktopPanel: View {
     @ObservedObject var session: DesktopSession
     @ObservedObject var model: WorkspaceModel
+    var quickControls: WorkspaceQuickControls?
     var body: some View {
         GeometryReader { geometry in VStack(spacing:0) {
             if model.viewMode.showsDesktop {
@@ -82,7 +80,7 @@ struct DesktopPanel: View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
-            if model.viewMode.showsTerminal {TerminalPanel(session:session,model:model,splitAvailable:model.viewMode == .split ? geometry.size.height:nil)}
+            if model.viewMode.showsTerminal {TerminalPanel(session:session,model:model,splitAvailable:model.viewMode == .split ? geometry.size.height:nil, quickControls:model.viewMode == .terminal ? quickControls:nil)}
         }.frame(width:geometry.size.width,height:geometry.size.height) }.onDisappear{session.releaseInput()}
     }
     private var connectionBanner: some View {
@@ -109,6 +107,7 @@ struct TerminalPanel: View {
     @ObservedObject var session: DesktopSession
     @ObservedObject var model: WorkspaceModel
     var splitAvailable: CGFloat?
+    var quickControls: WorkspaceQuickControls?
     @State private var dragOrigin: CGFloat?
     @State private var closingTab: TerminalTab?
     @State private var editingTab: TerminalTab?
@@ -126,11 +125,14 @@ struct TerminalPanel: View {
                 let origin=dragOrigin ?? SplitLayout.terminalHeight(preferred:session.terminalHeight,available:splitAvailable)
                 dragOrigin=origin;session.terminalHeight=SplitLayout.terminalHeight(preferred:origin-v.translation.height,available:splitAvailable)
             }.onEnded{_ in dragOrigin=nil})}
-            tabBar
+            tabBar.zIndex(1)
             Group {if let tab=selected {
                 TerminalSurface(tab:tab,focusRequest:model.keyboardFocus(for:session.id,terminal:tab.id))
                     .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color(nsColor: DeckTerminalView.background))
+                    // A shape-style background extends into the native title bar by
+                    // default. In full screen that covers the entire tab strip.
+                    .background(Color(nsColor: DeckTerminalView.background), ignoresSafeAreaEdges: [])
+                    .clipped()
                     .overlay { TerminalRecovery(tab: tab, model: model) }
             }
             else {
@@ -206,10 +208,14 @@ struct TerminalPanel: View {
                 Menu { tabActions(tab) } label: { actionIcon("ellipsis") }
                     .disabled(tab.isEnding).help("Terminal actions")
             }
+            if let quickControls {
+                Rectangle().fill(DeckTheme.border).frame(width: 1, height: 16)
+                quickControls
+            }
         }
         .buttonStyle(.plain).menuStyle(.borderlessButton).menuIndicator(.hidden)
         .foregroundStyle(session.tint).padding(.trailing, 4)
-        .frame(height: SplitLayout.tabBarHeight).background(DeckTheme.panel)
+        .frame(height: SplitLayout.tabBarHeight).background(DeckTheme.panel, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) { Rectangle().fill(DeckTheme.border).frame(height: 1).allowsHitTesting(false) }
     }
     private func tabFade(_ edge: UnitPoint) -> some View {
@@ -316,7 +322,14 @@ private struct TerminalRecovery: View {
     @ObservedObject var tab: TerminalTab
     @ObservedObject var model: WorkspaceModel
     var body: some View {
-        if tab.connection.indicator == .attention && !tab.isEnding {
+        if tab.connection.indicator == .offline && !tab.isEnding {
+            Button { tab.connect(); model.requestKeyboardFocus(terminal: true) } label: {
+                Label("Reconnect", systemImage: "arrow.clockwise")
+            }
+            .controlSize(.small).padding(8)
+            .background(DeckTheme.panel, in: RoundedRectangle(cornerRadius: 7))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: tab.outputRevision == 0 ? .center : .bottom)
+        } else if tab.connection.indicator == .attention && !tab.isEnding {
             VStack(spacing: 8) {
                 Text(tab.status).font(.caption).lineLimit(2).multilineTextAlignment(.center).help(tab.status)
                 HStack {

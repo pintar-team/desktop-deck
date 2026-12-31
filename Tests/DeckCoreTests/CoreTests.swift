@@ -76,6 +76,28 @@ final class CoreTests: XCTestCase {
         invalid=archive;invalid.version=999;XCTAssertThrowsError(try invalid.validate())
         invalid=archive;invalid.profiles.append(a);XCTAssertThrowsError(try invalid.validate())
     }
+    func testTerminalAndSplitSelectionSurviveProfileRoundtrip() throws {
+        var profile = Profile(host: "desktop.example", sshHost: "gateway.example")
+        XCTAssertEqual(profile.preferredSurface, .desktop)
+        for mode in [ViewMode.terminal, .split, .desktop] {
+            profile.surfaceMode = mode.rawValue
+            let restored = try JSONDecoder().decode(Profile.self, from: JSONEncoder().encode(profile))
+            XCTAssertEqual(restored.preferredSurface, mode)
+        }
+    }
+
+    func testSavedSurfaceFallsBackWhenEndpointCapabilitiesChange() {
+        var profile = Profile(sshHost: "gateway.example")
+        for value in ["overview", "desktop", "unknown", "split"] {
+            profile.surfaceMode = value
+            XCTAssertEqual(profile.preferredSurface, .terminal)
+        }
+        profile.host = "desktop.example"
+        profile.sshHost = ""
+        profile.surfaceMode = "terminal"
+        XCTAssertEqual(profile.preferredSurface, .desktop)
+    }
+
     func testEndpointCapabilitiesAndModes() throws {
         XCTAssertThrowsError(try Profile().validate())
         var ssh=Profile(host:"",sshHost:"localhost");ssh.port=0

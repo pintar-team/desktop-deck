@@ -21,6 +21,16 @@ public enum ViewMode: String,CaseIterable,Identifiable {
     public var showsDesktop: Bool {self == .desktop || self == .split}
     public var showsTerminal: Bool {self == .terminal || self == .split}
 }
+public extension Profile {
+    // Overview belongs to the workspace. Each connection keeps its own
+    // focused surface, including when it is currently a thumbnail.
+    var preferredSurface: ViewMode {
+        if let surfaceMode, let mode = ViewMode(rawValue: surfaceMode),
+           mode != .overview, supports(mode) { return mode }
+        return hasVNC ? .desktop : .terminal
+    }
+}
+
 public enum ConnectionIndicator: Equatable {case online,offline,connecting,attention}
 
 public enum ConnectionPhase: String {
