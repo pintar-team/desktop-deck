@@ -36,6 +36,12 @@ TurboVNC Session Manager is an optional capability: list and pin existing displa
 
 Each SSH profile has terminal tabs powered by SwiftTerm. Choose **Desktop**, **Terminal** (the whole work area), or **Split** with a draggable boundary. **Command-Shift-T** switches desktop/terminal. Switching views preserves terminal sessions and VNC connections. Selecting a connection, preview, view mode or terminal tab transfers keyboard focus to its active surface without a second click. Frame updates, recovery and MCP navigation do not repeatedly take focus from search or settings. Saving names, groups, colors or auto-connect settings also preserves live connections. Enabling Auto-connect immediately connects an idle profile and enables connection on future launches; disabling it leaves current sessions running. Changing VNC connection settings detaches its transport. Existing terminal tabs keep their original SSH binding; tabs from previous settings show their target. Connect opens or reconnects a terminal for the current settings without terminating older shells.
 
+### Inline images in OMP
+
+In a new Desktop Deck terminal, start OMP normally. Desktop Deck sets a default for `PI_FORCE_IMAGE_PROTOCOL` in the remote shell. Plain SSH uses Kitty graphics. Newly created Deck tmux sessions use native SIXEL when the server reports support. If the build flag is unavailable, Desktop Deck assumes support on tmux 3.4 and newer. A custom build without SIXEL may require plain SSH. The text previews in the grid and MCP terminal reads remain text only.
+
+Reattaching preserves the running program and its environment. In an older shell, launch OMP with `env PI_FORCE_IMAGE_PROTOCOL=sixel omp` for SIXEL-capable tmux or `env PI_FORCE_IMAGE_PROTOCOL=kitty omp` for plain SSH. Add your usual session selection flags to resume a conversation. Check `omp config get terminal.showImages` if images are hidden. Output already printed as a text placeholder contains no image bytes.
+
 ### Terminal grids
 
 Click the terminal count on a connection or press **Command-Option-G** to see its terminals. Click a tile to focus that shell. Click the grid count to return. The **New terminal** tile, **+** and **Command-T** open a new shell. Opening a grid alone creates no sessions.

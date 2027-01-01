@@ -17,6 +17,10 @@ public struct TerminalCommands {
         Self.sh("""
         if command -v tmux >/dev/null 2>&1; then
           echo DECK_TMUX
+          if [ -z "$PI_FORCE_IMAGE_PROTOCOL" ]; then
+            tmux -L desktop-deck display-message -p "DECK_GRAPHICS #{version} #{sixel_support}" 2>/dev/null ||
+              echo "DECK_GRAPHICS $(tmux -V 2>/dev/null)"
+          fi
           tmux -L desktop-deck display-message -p -t "=\(name):" "DECK_SIZE #{session_name} \(SharedTerminalSize.format)" 2>/dev/null || :
         fi
         """)
@@ -28,12 +32,36 @@ public struct TerminalCommands {
         return SharedTerminalSize(String(line.dropFirst(prefix.count)))
     }
 
-    public static let plain = sh(#"if [ -n "$SHELL" ]; then exec "$SHELL" -l; else exec /bin/sh -l; fi"#)
+    // SwiftTerm accepts direct Kitty images. SSH only forwards TERM by default,
+    // so advertise the protocol in the new shell, leaving explicit choices alone.
+    public static let plain = sh("""
+    if [ -z "$PI_FORCE_IMAGE_PROTOCOL" ]; then export PI_FORCE_IMAGE_PROTOCOL=kitty; fi
+    if [ -n "$SHELL" ]; then exec "$SHELL" -l; else exec /bin/sh -l; fi
+    """)
 
-    public var attach: String {
-        // A tmux pane has server-side history. Enable its wheel bindings only
-        // for this Deck session, preserving an explicit per-session override.
-        "exec tmux -L desktop-deck new-session -A -s " + Shell.quote(name)
+    // tmux 3.4 can draw SIXEL but rejects the graphics geometry query used
+    // by Pi. Prefer a server's explicit build flag. Older servers and a first
+    // launch without a running server only provide a version string.
+    static func supportsSixel(_ output: String) -> Bool {
+        guard let line = output.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("DECK_GRAPHICS ") })
+        else { return false }
+        var fields = line.split(separator: " ").dropFirst()
+        if fields.first == "tmux" { fields = fields.dropFirst() }
+        guard let version = fields.first, fields.count <= 2 else { return false }
+        if fields.count == 2 { return fields.last == "1" }
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, let major = Int(parts[0]), let minor = Int(parts[1].prefix(while: \.isNumber))
+        else { return false }
+        return major > 3 || (major == 3 && minor >= 4)
+    }
+
+    public func attach(after probe: String) -> String {
+        // -T describes only this client. -e applies only to a newly created
+        // session, never to an existing pane or the server's global environment.
+        let sixel = Self.supportsSixel(probe)
+        let client = sixel ? " -T sixel" : ""
+        let environment = sixel ? " -e PI_FORCE_IMAGE_PROTOCOL=sixel" : ""
+        return "exec tmux -L desktop-deck" + client + " new-session -A -s " + Shell.quote(name) + environment
             + " ';' set-option -oq -t " + Shell.quote("=" + name + ":") + " mouse on"
     }
 

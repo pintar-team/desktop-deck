@@ -39,7 +39,7 @@ final class ServerTerminalsTests: XCTestCase {
         let original = try XCTUnwrap(parse(row("strange ' session")).sessions.first)
         let command = original.id.attach
         XCTAssertTrue(command.contains("attach-session -E -t"))
-        for forbidden in ["strange", "new-session", " -d ", " -r ", "kill-session", "set-option"] {
+        for forbidden in ["strange", "new-session", " -d ", " -r ", "kill-session", "set-option", "PI_FORCE_IMAGE_PROTOCOL"] {
             XCTAssertFalse(command.contains(forbidden))
         }
         let restored = try JSONDecoder().decode(ServerTerminalID.self, from: JSONEncoder().encode(original.id))

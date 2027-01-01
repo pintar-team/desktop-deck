@@ -236,10 +236,10 @@ final class TerminalTiming: @unchecked Sendable {
         reconnect=Task { [weak self] in
             guard let self else { return }
             do {
-                var useTmux = false
+                var tmuxCommand: String?
                 var sharedSize: SharedTerminalSize?
                 if let verifiedTarget, verifiedTarget.id == serverTarget {
-                    useTmux = true
+                    tmuxCommand = verifiedTarget.id.attach
                     sharedSize = verifiedTarget.sharedSize
                 } else if let target = serverTarget {
                     let directory = try await Commands.serverTerminals(profile)
@@ -248,14 +248,15 @@ final class TerminalTiming: @unchecked Sendable {
                         reportFailure(directory.availabilityMessage(for: target))
                         return
                     }
-                    useTmux = true
+                    tmuxCommand = row.id.attach
                     sharedSize = row.sharedSize
                 } else if profile.terminalMode != "plain" {
                     let output = try await Commands.ssh(profile, commands.probe)
-                    useTmux = output.contains("DECK_TMUX")
+                    if output.contains("DECK_TMUX") { tmuxCommand = commands.attach(after: output) }
                     sharedSize = commands.sharedSize(in: output)
                 }
                 guard !Task.isCancelled,desired,generation==g else { return }
+                let useTmux = tmuxCommand != nil
                 tmuxSessionPossible = tmuxSessionPossible == true || useTmux
                 if persistent || view.terminalInputStateSnapshot()?.isAlternateBuffer == true {
                     replaceEmulator()
@@ -267,10 +268,9 @@ final class TerminalTiming: @unchecked Sendable {
                     view.setFrameSize(view.getOptimalFrameSize().size)
                 }
                 persistent=useTmux;processActive=true;startedAt=ContinuousClock.now;view.timing.reset()
-                let command = serverTarget?.attach ?? (persistent ? commands.attach : TerminalCommands.plain)
                 view.startProcess(
                     executable: "/usr/bin/ssh",
-                    args: Commands.arguments(profile, interactive: true) + ["--", profile.sshHost, command],
+                    args: Commands.arguments(profile, interactive: true) + ["--", profile.sshHost, tmuxCommand ?? TerminalCommands.plain],
                     environment: Shell.sshTerminalEnvironment()
                 )
                 report(.online,persistent ? "Connected · persistent" : "Connected · plain SSH")
