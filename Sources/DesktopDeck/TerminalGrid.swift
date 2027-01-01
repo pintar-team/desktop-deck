@@ -102,7 +102,6 @@ private struct TerminalCard: View {
     let open: () -> Void
     @State private var hovering = false
     @State private var visible = false
-    @Environment(\.displayScale) private var scale
 
     var body: some View {
         let tint = session.tint
@@ -115,9 +114,9 @@ private struct TerminalCard: View {
         Button(action: open) {
             GeometryReader { geo in
                 ZStack {
-                    Color.black
+                    Color(nsColor: DeckTerminalView.background)
                     if visible {
-                        TerminalPreview(tab: tab, tint: tint, detailWidth: Int(geo.size.width * scale))
+                        TerminalPreview(tab: tab, tint: tint, detailed: true)
                             .opacity(tab.isOnline ? 1 : 0.5)
                     }
                     TileChrome(session: session, emphasized: selected, gridReorder: false,

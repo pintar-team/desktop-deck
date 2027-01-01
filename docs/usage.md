@@ -26,7 +26,7 @@ For active SSH hosts, the sidebar and every preview show CPU and disk usage perc
 
 The grid and filmstrip remember each connection’s last view. Select a preview to return to Desktop, Terminal or Split. Split uses a desktop preview. With the toolbar hidden, use the screen or terminal icon in the upper-right corner to switch between VNC and SSH.
 
-Terminal previews fit the complete current viewport, preserving its rows and columns without resizing the live terminal. They refresh once per second. Names and metrics sit over soft dark gradients for contrast on light content.
+Terminal previews in the overview and filmstrip fit the current viewport without resizing the live terminal. They use the terminal’s own palette, including ANSI and true color, styled text and background colors. Names and metrics sit over soft dark gradients for contrast on light content.
 
 Preview frame softening uses a 70 ms GPU blend with at most two textures and short-lived redraw timers; static views stop redrawing. It can be disabled in the view menu, and Reduce Motion disables it. The focused interactive screen always presents new pixels immediately. This is visual smoothing, not reconstructed motion or a claim of zero rendering cost.
 
@@ -38,7 +38,7 @@ Each SSH profile has terminal tabs powered by SwiftTerm. Choose **Desktop**, **T
 
 ### Inline images in OMP
 
-In a new Desktop Deck terminal, start OMP normally. Desktop Deck sets a default for `PI_FORCE_IMAGE_PROTOCOL` in the remote shell. Plain SSH uses Kitty graphics. Newly created Deck tmux sessions use native SIXEL when the server reports support. If the build flag is unavailable, Desktop Deck assumes support on tmux 3.4 and newer. A custom build without SIXEL may require plain SSH. The text previews in the grid and MCP terminal reads remain text only.
+In a new Desktop Deck terminal, start OMP normally. Desktop Deck sets a default for `PI_FORCE_IMAGE_PROTOCOL` in the remote shell. Plain SSH uses Kitty graphics. Newly created Deck tmux sessions use native SIXEL when the server reports support. If the build flag is unavailable, Desktop Deck assumes support on tmux 3.4 and newer. A custom build without SIXEL may require plain SSH. Inline graphics appear in the focused terminal. Previews render styled text cells, and MCP terminal reads return plain text.
 
 Reattaching preserves the running program and its environment. In an older shell, launch OMP with `env PI_FORCE_IMAGE_PROTOCOL=sixel omp` for SIXEL-capable tmux or `env PI_FORCE_IMAGE_PROTOCOL=kitty omp` for plain SSH. Add your usual session selection flags to resume a conversation. Check `omp config get terminal.showImages` if images are hidden. Output already printed as a text placeholder contains no image bytes.
 
@@ -48,7 +48,7 @@ Click the terminal count on a connection or press **Command-Option-G** to see it
 
 The two buttons at the left edge of the filmstrip open **Connections** and **Terminals**. The second view (**Command-Option-Shift-G**) shows terminals already opened on this Mac for the current workspace. Search by connection or terminal name. Use **Server Terminals** to join other tmux sessions. The filmstrip stays in connection order. Click a connection or use **Command-Option-Left** and **Command-Option-Right** to return to its last desktop, terminal or split view.
 
-**Auto** keeps tiles readable and scrolls when necessary. Choose **Fit all** for a single wall or set two to five columns. Text previews refresh about once a second while visible. Monitoring a grid sends no keystrokes or resize requests.
+**Auto** keeps tiles readable and scrolls when necessary. Choose **Fit all** for a single wall or set two to five columns. Visible previews check for changes about once a second. They skip idle frames and reuse unchanged rows when possible. The terminal grid zooms in on sparse content. Monitoring a grid sends no keystrokes or resize requests.
 
 Click the terminal title to pick another shell, or use **Command-Shift-[** and **Command-Shift-]**. Right-click a title or a tile in the connection grid to rename it. Clear the name to restore the automatic title. Desktop Deck saves custom names and the selected terminal locally.
 

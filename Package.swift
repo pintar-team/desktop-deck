@@ -16,5 +16,6 @@ let package = Package(
         .executableTarget(name: "DesktopDeck", dependencies: ["DeckCore", "CVNC", "SwiftTerm"],
                           linkerSettings: [.linkedFramework("MetalKit"), .linkedFramework("Security")]),
         .executableTarget(name: "DeckMCP", dependencies: ["DeckCore", .product(name: "MCP", package: "swift-sdk")]),
-        .testTarget(name: "DeckCoreTests", dependencies: ["DeckCore"])
+        .testTarget(name: "DeckCoreTests", dependencies: ["DeckCore"]),
+        .testTarget(name: "DesktopDeckTests", dependencies: ["DesktopDeck", "SwiftTerm"])
     ], swiftLanguageModes: [.v5])

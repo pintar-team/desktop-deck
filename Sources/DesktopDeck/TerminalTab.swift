@@ -185,7 +185,7 @@ final class TerminalTiming: @unchecked Sendable {
     }
     private func configure(_ view: DeckTerminalView) {
         view.processDelegate = self
-        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.font = TerminalRaster.font
         view.nativeBackgroundColor = DeckTerminalView.background
         view.nativeForegroundColor = NSColor(srgbRed: 0.87, green: 0.9, blue: 0.94, alpha: 1)
         view.minimumContrastRatio = 4.5
