@@ -75,14 +75,16 @@ struct ServerTerminalBrowser: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "server.rack").foregroundStyle(session.tint)
-                Text("Server Terminals").font(.headline)
+                Text("Server Terminals").font(.headline).fixedSize()
                 Text(session.profile.name).foregroundStyle(session.tint).lineLimit(1)
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
                 Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Refresh").disabled(loading)
                 Button("Close") { model.terminalBrowser = nil }.keyboardShortcut(.cancelAction)
-            }.padding(14)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .fixedSize(horizontal: false, vertical: true)
             Divider()
             if !message.isEmpty {
                 Text(message).font(.callout).foregroundStyle(.orange).lineLimit(3).padding(10)
@@ -99,9 +101,10 @@ struct ServerTerminalBrowser: View {
             } else if !loading && message.isEmpty {
                 ContentUnavailableView(directory?.available == true ? "No tmux sessions" : "tmux unavailable",
                                        systemImage: "terminal", description: Text("Plain SSH shells cannot be reattached."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
         }
-        .frame(width: 490, height: 360)
+        .frame(width: 490, height: directory?.sessions.isEmpty == false ? 360 : 220, alignment: .top)
         .task(id: request) { await load() }
     }
 
